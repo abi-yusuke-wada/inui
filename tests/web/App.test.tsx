@@ -618,32 +618,21 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
       });
     });
 
-    await suite.test('自然文から作業の再開画面を開き、メモ・PR・worktreeの順に表示し、メモはHTMLとして解釈しない', async () => {
-      const memoText = '# 作業の引き継ぎ\n\n<img src=x onerror="alert(1)"> 次は画面のテスト';
+    await suite.test('自然文から作業の再開画面を開き、worktreeごとのブランチ・変更・最近のコミットを表示する', async () => {
       const resume = {
         configured: true,
-        github: { status: 'ok' },
         repositories: [{
-          name: 'inui', path: '/work/inui', lastActivityAt: '2026-11-29T12:00:00Z', github: { owner: 'octo', name: 'inui' },
+          name: 'inui', path: '/work/inui', lastActivityAt: '2026-11-29T12:00:00Z',
           worktrees: [{
             path: '/work/inui', branch: 'feat/resume', upstream: { name: 'origin/feat/resume', ahead: 2, behind: 0 },
             changes: { staged: 1, unstaged: 0, untracked: 1, conflicted: 0,
               files: [{ status: 'M ', path: 'src/web/App.tsx' }, { status: '??', path: 'docs/new.md' }], omittedFiles: 3 },
-            commits: [{ sha: 'abcdef1234567890', committedAt: '2026-11-29T12:00:00Z', subject: 'feat: 再開画面' }],
+            commits: [{ sha: 'abcdef1234567890', committedAt: '2026-11-29T12:00:00Z', subject: 'feat: <b>再開画面</b>' }],
           }, {
             path: '/work/inui/.worktrees/old', branch: 'feat/old', error: 'not_found',
             changes: { staged: 0, unstaged: 0, untracked: 0, conflicted: 0, files: [], omittedFiles: 0 }, commits: [],
           }],
           omittedWorktrees: 0,
-          handoff: {
-            worktreePath: '/work/inui', branch: 'feat/resume', path: 'docs/HANDOFF.md', updatedAt: '2026-11-29T12:00:00Z',
-            uncommitted: true, markdown: memoText, truncated: false,
-          },
-          pullRequests: [{
-            number: 52, title: '作業の再開画面', url: 'https://github.com/octo/inui/pull/52', branch: 'feat/resume',
-            draft: true, review: 'changes_requested', checks: 'failure', updatedAt: '2026-11-29T12:00:00Z',
-          }],
-          omittedPullRequests: 1,
         }, { name: 'gone', path: '/work/gone', error: 'not_found', worktrees: [], omittedWorktrees: 0 }],
       };
       let resumeCalls = 0;
@@ -665,26 +654,17 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         await waitFor(() => heading('作業の再開') && heading('inui'), '作業の再開画面を表示しませんでした。');
         const section = document.querySelector('section[aria-label="リポジトリ inui"]');
         assert.ok(section);
-        assert.deepEqual([...section.querySelectorAll('h4')].map((node) => visibleText(node)), ['引き継ぎメモ', '自分のPR2', 'worktree2']);
-        const memo = section.querySelector('pre');
-        assert.ok(memo);
-        assert.equal(memo.textContent, memoText);
-        assert.equal(document.querySelector('img'), null);
-        assert.match(visibleText(section), /docs\/HANDOFF\.md・feat\/resume・未コミット/);
-        const pull = section.querySelector('a[href="https://github.com/octo/inui/pull/52"]');
-        assert.ok(pull);
-        assert.equal(pull.getAttribute('rel'), 'noopener noreferrer');
-        assert.deepEqual([...section.querySelectorAll('.status-pill')].map((node) => visibleText(node)), ['下書き', '修正の依頼', 'CI失敗']);
-        assert.match(visibleText(section), /ほかに1件のPRがあります/);
         assert.match(visibleText(section), /変更: ステージ済み1・未追跡1/);
         assert.match(visibleText(section), /M src\/web\/App\.tsx/);
         assert.match(visibleText(section), /ほかに3件のファイルに変更があります/);
-        assert.match(visibleText(section), /abcdef1 .* feat: 再開画面/);
+        // コミットの件名は、HTMLとして解釈せずに文字のまま表示する。
+        assert.match(visibleText(section), /abcdef1 .* feat: <b>再開画面<\/b>/);
+        assert.equal(section.querySelector('b'), null);
         assert.match(section.textContent ?? '', /origin\/feat\/resumeより2件進み、0件遅れ/);
         assert.match(visibleText(section), /\.worktrees\/old\s*登録したパスが見つかりません/);
         const gone = document.querySelector('section[aria-label="リポジトリ gone"]');
         assert.match(visibleText(gone as Element), /登録したパスが見つかりません/);
-        assert.equal(gone?.querySelector('h4'), null);
+        assert.equal(gone?.querySelector('ul'), null);
 
         await click('再読み込み');
         await waitFor(() => document.body.textContent?.includes('読むリポジトリが登録されていません') === true,
@@ -694,10 +674,10 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
       });
     });
 
-    await suite.test('作業の再開画面は、GitHubを読めなくても手元の状況を表示し、設定の誤りは設定の確認を案内する', async () => {
+    await suite.test('旧形式のメニューから作業の再開画面を開き、登録の形式の誤りは設定の確認を案内する', async () => {
       const repository = { name: 'inui', path: '/work/inui', worktrees: [], omittedWorktrees: 0 };
       const answers: (() => Response)[] = [
-        () => response({ configured: true, github: { status: 'error', code: 'upstream_auth' }, repositories: [repository] }),
+        () => response({ configured: true, repositories: [repository] }),
         () => new Response(JSON.stringify({ error: { code: 'invalid_config', message: '設定' } }),
           { status: 503, headers: { 'Content-Type': 'application/json', 'X-Error-Code': 'invalid_config' } }),
       ];
@@ -705,9 +685,6 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         await click('仕事');
         await click('作業の再開');
         await waitFor(() => heading('inui'), '作業の再開画面を表示しませんでした。');
-        assert.match(document.body.textContent ?? '', /GitHubの認証に失敗しました。トークンと権限を確認してください。手元の作業の状況だけを表示しています。/);
-        assert.match(document.body.textContent ?? '', /引き継ぎメモ（docs\/HANDOFF\.md）はありません/);
-        assert.equal(heading('自分のPR'), false);
         await click('再読み込み');
         await waitFor(() => document.body.textContent?.includes('リポジトリの登録（INUI_REPOSITORIES）の形式を確認してください。') === true,
           '設定の誤りを案内しませんでした。');

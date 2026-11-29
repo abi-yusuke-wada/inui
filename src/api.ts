@@ -111,9 +111,7 @@ export function createApp({
     store: taskStore, sources: taskSources, upstream: upstreamFetch ? { fetchImpl: upstreamFetch } : {},
   }));
   app.route('/api', createWhiteboardRoutes({ store: boardStore }));
-  app.route('/api', createResumeRoutes({
-    sources: resumeSources, ...(gitRunner ? { git: gitRunner } : {}), upstream: upstreamFetch ? { fetchImpl: upstreamFetch } : {},
-  }));
+  app.route('/api', createResumeRoutes({ sources: resumeSources, ...(gitRunner ? { git: gitRunner } : {}) }));
 
   app.notFound((c) => c.json({ error: { code: 'not_found', message: '指定された操作はありません。' } }, 404));
   app.onError((error, c) => {

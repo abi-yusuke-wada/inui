@@ -1,10 +1,8 @@
 import { execFile } from 'node:child_process';
 import type { ExecFileException } from 'node:child_process';
-import { constants } from 'node:fs';
-import { lstat, open, readlink, realpath, stat } from 'node:fs/promises';
-import { join, sep } from 'node:path';
+import { realpath, stat } from 'node:fs/promises';
 import type { Repository } from './config.ts';
-import type { ChangeSummary, CommitSummary, GitErrorCode, Handoff, RepositoryStatus, WorktreeStatus } from './types.ts';
+import type { ChangeSummary, CommitSummary, GitErrorCode, RepositoryStatus, WorktreeStatus } from './types.ts';
 
 /** 1回のgitの実行の上限時間・出力量と、同時に動かす数。 */
 const TIMEOUT_MS = 5000;
@@ -15,14 +13,9 @@ export const MAX_WORKTREES = 8;
 export const MAX_FILES = 30;
 const MAX_COMMITS = 5;
 const MAX_SUBJECT_LENGTH = 200;
-/** 引き継ぎメモの場所（AGENTS.mdの決まり）と、読む大きさの上限。 */
-export const HANDOFF_PATH = 'docs/HANDOFF.md';
-export const MAX_HANDOFF_BYTES = 64 * 1024;
 // SHA-1（40桁）とSHA-256（64桁）のコミットID。
 const SHA = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/;
 const TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
-// originのURLからGitHubの所有者と名前だけを取り出す。URLに認証情報が含まれていても、それは使わない。
-const GITHUB_REMOTE = /^(?:https:\/\/(?:[^@/\s]+@)?github\.com\/|git@github\.com:|ssh:\/\/git@github\.com\/)([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100}?)(?:\.git)?\/?$/;
 
 /** gitで読めなかった理由。パスや標準エラーの本文は保持しない。 */
 export class GitError extends Error {
@@ -137,18 +130,15 @@ interface StatusResult {
   branch?: string;
   upstream?: { name: string; ahead: number; behind: number };
   changes: ChangeSummary;
-  /** 引き継ぎメモに未コミットの変更がある。 */
-  handoffChanged: boolean;
 }
 
 /** `git status --porcelain=v2 --branch -z` の出力を読む。 */
 export function parseStatus(output: string): StatusResult {
   const changes = emptyChanges();
-  const result: StatusResult = { initial: false, changes, handoffChanged: false };
+  const result: StatusResult = { initial: false, changes };
   let upstream: string | undefined;
   let aheadBehind: [number, number] | undefined;
   const add = (status: string, path: string) => {
-    if (path === HANDOFF_PATH) result.handoffChanged = true;
     if (changes.files.length < MAX_FILES) changes.files.push({ status, path });
     else changes.omittedFiles++;
   };
@@ -197,20 +187,6 @@ export function parseLog(output: string): CommitSummary[] {
   return commits;
 }
 
-/** originのURLが github.com のリポジトリなら、その所有者と名前を返す。 */
-export function parseGitHubRemote(url: string): { owner: string; name: string } | undefined {
-  const match = GITHUB_REMOTE.exec(url.trim());
-  if (!match?.[1] || !match[2]) return undefined;
-  return { owner: match[1], name: match[2] };
-}
-
-interface WorktreeResult {
-  status: WorktreeStatus;
-  handoffChanged: boolean;
-  /** まだコミットがない。 */
-  initial: boolean;
-}
-
 /** そのディレクトリが属するリポジトリの本体（共通のgitディレクトリ）を、リンクを解いた絶対パスで返す。 */
 async function commonDir(git: GitRunner, path: string): Promise<string> {
   return realpath((await git(path, ['rev-parse', '--path-format=absolute', '--git-common-dir'])).replace(/\n$/, ''));
@@ -235,11 +211,9 @@ async function isWorktreeOf(git: GitRunner, path: string, repositoryCommonDir: s
  * worktreeを読む。git 2.34の一覧はパスをエスケープしないため、パスの途中の改行で、別の場所を
  * 指すように読めてしまうことがある。読む前に、そのディレクトリが登録したリポジトリのworktreeの最上位かを確かめる。
  */
-async function readWorktree(git: GitRunner, entry: WorktreeEntry, repositoryCommonDir: string): Promise<WorktreeResult> {
-  const failed = (error: GitErrorCode): WorktreeResult => ({
-    status: { path: entry.path, ...(entry.branch ? { branch: entry.branch } : {}), error, changes: emptyChanges(), commits: [] },
-    handoffChanged: false,
-    initial: false,
+async function readWorktree(git: GitRunner, entry: WorktreeEntry, repositoryCommonDir: string): Promise<WorktreeStatus> {
+  const failed = (error: GitErrorCode): WorktreeStatus => ({
+    path: entry.path, ...(entry.branch ? { branch: entry.branch } : {}), error, changes: emptyChanges(), commits: [],
   });
   // パスを正しく読めていないworktreeでは、gitを動かさない。
   if (entry.invalid) return failed('git_failed');
@@ -247,126 +221,22 @@ async function readWorktree(git: GitRunner, entry: WorktreeEntry, repositoryComm
   if (entry.prunable) return failed('not_found');
   try {
     if (!(await isWorktreeOf(git, entry.path, repositoryCommonDir))) return failed('not_repository');
-    // 未追跡のディレクトリも中のファイルごとに数え、新しく作った引き継ぎメモを見落とさない。
+    // 未追跡のディレクトリも、中のファイルごとに数える。
     const status = parseStatus(await git(entry.path,
       ['status', '--porcelain=v2', '--branch', '-z', '--untracked-files=all', '--ignore-submodules=all']));
     // リポジトリの設定（i18n.logOutputEncoding）に関わらず、UTF-8で受け取る。
     const commits = status.initial ? [] : parseLog(await git(entry.path,
       ['log', `-n${MAX_COMMITS}`, '--encoding=UTF-8', '--format=%H%x1f%cI%x1f%s', '-z']));
     return {
-      status: {
-        path: entry.path, ...(status.branch ? { branch: status.branch } : {}), ...(status.upstream ? { upstream: status.upstream } : {}),
-        changes: status.changes, commits,
-      },
-      handoffChanged: status.handoffChanged,
-      initial: status.initial,
+      path: entry.path, ...(status.branch ? { branch: status.branch } : {}), ...(status.upstream ? { upstream: status.upstream } : {}),
+      changes: status.changes, commits,
     };
   } catch (error) {
     return failed(codeOf(error));
   }
 }
 
-/**
- * 確かめた引き継ぎメモ。開いたときに同じファイルかを比べるため、デバイスとiノードの番号を持つ。
- * 開いたファイルの場所を比べるため、worktreeの実際の場所（リンクを解いたもの）も持つ。
- */
-interface HandoffFile {
-  path: string;
-  root: string;
-  mtime: Date;
-  dev: bigint;
-  ino: bigint;
-}
-
-/**
- * worktreeの中の引き継ぎメモを返す。シンボリックリンクや、リンクでworktreeの外を指す場所にあるものは読まない。
- */
-async function handoffFile(worktree: string): Promise<HandoffFile | undefined> {
-  const path = join(worktree, HANDOFF_PATH);
-  try {
-    const info = await lstat(path, { bigint: true });
-    if (!info.isFile()) return undefined;
-    const [root, real] = await Promise.all([realpath(worktree), realpath(path)]);
-    if (!real.startsWith(root + sep)) return undefined;
-    return { path, root, mtime: info.mtime, dev: info.dev, ino: info.ino };
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * 上限までを読み、上限で切った位置が文字の途中なら壊れた末尾を除く。確かめた後に途中のディレクトリ（docs等）が
- * リンクへ差し替えられると別のファイルを開くことになるため、開いたファイルが確かめたものと違えば読まない。
- * iノードが同じでも、外を指すリンクを経て開いた場合（外にあるハードリンクや、確かめる処理の間にリンクを
- * 差し替え続けられた場合）は区別できない。Linuxでは、開いたファイルそのものの場所（/proc/self/fd）が
- * worktreeの中かも確かめる。Node.jsには openat がなく、ほかのOSでは開いたファイルから場所を得られないため、
- * iノードの比較までとする（ADR-0011）。
- * 確かめた後にFIFOへ差し替えられると、読むために開くだけで書き手が現れるまで止まるため、待たずに開き、
- * 通常のファイルでなければ読まない（通常のファイルの読み取りは O_NONBLOCK の影響を受けない）。
- */
-async function readLimited(file: HandoffFile): Promise<{ markdown: string; truncated: boolean } | undefined> {
-  // 末尾のリンクはたどらない。
-  const handle = await open(file.path, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
-  try {
-    const info = await handle.stat({ bigint: true });
-    if (!info.isFile() || info.dev !== file.dev || info.ino !== file.ino) return undefined;
-    if (process.platform === 'linux' && !(await readlink(`/proc/self/fd/${handle.fd}`)).startsWith(file.root + sep)) {
-      return undefined;
-    }
-    const buffer = Buffer.alloc(MAX_HANDOFF_BYTES + 1);
-    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
-    const truncated = bytesRead > MAX_HANDOFF_BYTES;
-    const text = new TextDecoder().decode(buffer.subarray(0, Math.min(bytesRead, MAX_HANDOFF_BYTES)));
-    return { markdown: truncated ? text.replace(/\uFFFD+$/, '') : text, truncated };
-  } finally {
-    await handle.close();
-  }
-}
-
-/**
- * worktreeのうち、最も新しく更新された引き継ぎメモを読む。未コミットの変更があればファイルの更新日時、
- * なければ最後にコミットした日時で比べ、同じなら本体のworktreeを優先する。
- * 履歴を読めなかったメモは、未コミットか古いものかを決められないため選ばない。
- */
-async function readHandoff(git: GitRunner, worktrees: readonly WorktreeResult[]): Promise<Handoff | undefined> {
-  const candidates: { status: WorktreeStatus; file: HandoffFile; updatedAt: string; uncommitted: boolean }[] = [];
-  for (const { status, handoffChanged, initial } of worktrees) {
-    if (status.error) continue;
-    const file = await handoffFile(status.path);
-    if (!file) continue;
-    let updatedAt = file.mtime.toISOString();
-    // まだコミットがなければ、どのメモも未コミット。
-    let uncommitted = handoffChanged || initial;
-    if (!uncommitted) {
-      let committed: string;
-      try {
-        committed = (await git(status.path, ['log', '-1', '--format=%cI', '--', HANDOFF_PATH])).trim();
-      } catch {
-        continue;
-      }
-      // コミットの履歴がなければ、ignore対象などで status に出ない、まだコミットしていないメモとみなす。
-      if (committed === '') uncommitted = true;
-      else if (TIMESTAMP.test(committed)) updatedAt = committed;
-      else continue;
-    }
-    candidates.push({ status, file, updatedAt, uncommitted });
-  }
-  const latest = candidates.sort((a, b) => Date.parse(b.updatedAt) - Date.parse(a.updatedAt))[0];
-  if (!latest) return undefined;
-  try {
-    const content = await readLimited(latest.file);
-    if (!content) return undefined;
-    const { markdown, truncated } = content;
-    return {
-      worktreePath: latest.status.path, ...(latest.status.branch ? { branch: latest.status.branch } : {}), path: HANDOFF_PATH,
-      updatedAt: latest.updatedAt, uncommitted: latest.uncommitted, markdown, truncated,
-    };
-  } catch {
-    return undefined;
-  }
-}
-
-/** 登録したリポジトリの、worktreeごとの状況と引き継ぎメモを読む。読めない場合は理由だけを返す。 */
+/** 登録したリポジトリの、worktreeごとの状況を読む。読めない場合は理由だけを返す。 */
 export async function readRepository(git: GitRunner, repository: Repository): Promise<RepositoryStatus> {
   const base: RepositoryStatus = { name: repository.name, path: repository.path, worktrees: [], omittedWorktrees: 0 };
   try {
@@ -382,17 +252,10 @@ export async function readRepository(git: GitRunner, repository: Repository): Pr
   } catch (error) {
     return { ...base, error: codeOf(error) };
   }
-  // 作業ディレクトリのない本体（bare）は表示しない。gitを動かす数を抑えるため、読むのも表示する上限までとし、
-  // 引き継ぎメモもその中から選ぶ（ADR-0011）。
+  // 作業ディレクトリのない本体（bare）は表示しない。gitを動かす数を抑えるため、読むのも表示する上限までとする（ADR-0011）。
   const usable = entries.filter((entry) => !entry.bare);
-  const results = await Promise.all(usable.slice(0, MAX_WORKTREES).map((entry) => readWorktree(git, entry, repositoryCommonDir)));
-  const worktrees = results.map((result) => result.status);
-  const github = await git(repository.path, ['config', '--get', 'remote.origin.url']).then(parseGitHubRemote, () => undefined);
+  const worktrees = await Promise.all(usable.slice(0, MAX_WORKTREES).map((entry) => readWorktree(git, entry, repositoryCommonDir)));
   const lastActivityAt = worktrees.map((worktree) => worktree.commits[0]?.committedAt).filter((value) => value !== undefined)
     .sort((a, b) => Date.parse(b) - Date.parse(a))[0];
-  const handoff = await readHandoff(git, results);
-  return {
-    ...base, worktrees, omittedWorktrees: usable.length - results.length,
-    ...(lastActivityAt ? { lastActivityAt } : {}), ...(github ? { github } : {}), ...(handoff ? { handoff } : {}),
-  };
+  return { ...base, worktrees, omittedWorktrees: usable.length - worktrees.length, ...(lastActivityAt ? { lastActivityAt } : {}) };
 }

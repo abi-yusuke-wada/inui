@@ -2,7 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { MAX_REPOSITORIES, readResumeSources } from '../src/config.ts';
 
-const TOKEN = 'ghp_' + 'x'.repeat(36);
 
 test('読むリポジトリは、環境変数に絶対パスで並べたものだけにする', () => {
   assert.deepEqual(readResumeSources({}), { repositories: [], invalid: [] });
@@ -18,9 +17,6 @@ test('形式の誤りが1つでもあれば、リポジトリを1つも読まな
   }
 });
 
-test('GitHubのトークンはタスク画面と同じ変数から読み、値の形式が誤っていれば使わない', () => {
-  assert.deepEqual(readResumeSources({ INUI_GITHUB_TOKEN: TOKEN }), { repositories: [], github: { token: TOKEN }, invalid: [] });
-  assert.deepEqual(readResumeSources({ INUI_GITHUB_TOKEN: 'short' }), { repositories: [], invalid: ['github'] });
-  // GitHubのCLI等の変数は読まない。
-  assert.deepEqual(readResumeSources({ GH_TOKEN: TOKEN, GITHUB_TOKEN: TOKEN }), { repositories: [], invalid: [] });
+test('GitHubのトークンは読まない（作業の再開画面はGitHubを読まない）', () => {
+  assert.deepEqual(readResumeSources({ INUI_GITHUB_TOKEN: 'ghp_' + 'x'.repeat(36) }), { repositories: [], invalid: [] });
 });

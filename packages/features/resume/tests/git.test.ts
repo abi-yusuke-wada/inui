@@ -1,15 +1,11 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync, closeSync, constants, existsSync, linkSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync,
-  symlinkSync, utimesSync, writeFileSync,
+  chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync,
 } from 'node:fs';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import {
-  createGitRunner, GitError, gitEnv, HANDOFF_PATH, MAX_FILES, MAX_HANDOFF_BYTES, MAX_WORKTREES, parseGitHubRemote, parseStatus,
-  readRepository,
-} from '../src/git.ts';
+import { createGitRunner, GitError, gitEnv, MAX_FILES, MAX_WORKTREES, parseStatus, readRepository } from '../src/git.ts';
 import type { GitRunner } from '../src/git.ts';
 import { commitIn, createRepository, SETUP_ENV, temporaryDirectory } from './repository.ts';
 
@@ -23,7 +19,6 @@ test('worktreeごとのブランチ・変更・最近のコミットを読み、
   const repo = createRepository(t);
   repo.commit('最初のコミット', { 'a.txt': 'a\n' }, '2026-11-16T09:00:00+09:00');
   repo.commit('ADRを書く', { 'b.txt': 'b\n' }, '2026-11-17T09:00:00+09:00');
-  repo.git('remote', 'add', 'origin', 'https://github.com/example/inui.git');
   const worktree = join(repo.root, 'wt');
   repo.git('worktree', 'add', '-q', '-b', 'feat/x', worktree);
   commitIn(worktree, '別のworktreeの作業', { 'c.txt': 'c\n' }, '2026-11-18T09:00:00+09:00');
@@ -35,7 +30,6 @@ test('worktreeごとのブランチ・変更・最近のコミットを読み、
 
   const status = await readRepository(git, { name: 'repo', path: repo.dir });
   assert.equal(status.error, undefined);
-  assert.deepEqual(status.github, { owner: 'example', name: 'inui' });
   assert.equal(status.omittedWorktrees, 0);
   assert.deepEqual(status.worktrees.map((item) => [item.path, item.branch]), [[repo.dir, 'main'], [worktree, 'feat/x']]);
   const [main, feature] = status.worktrees;
@@ -62,55 +56,6 @@ test('追跡するブランチとの差（先行・遅れ）を読む', async (t
   repo.commit('まだ送っていないコミット', { 'b.txt': 'b\n' });
   const status = await readRepository(git, { name: 'repo', path: repo.dir });
   assert.deepEqual(status.worktrees[0]?.upstream, { name: 'up/main', ahead: 1, behind: 0 });
-  // GitHub以外のリモートしかなければ、GitHubのリポジトリとは扱わない。
-  assert.equal(status.github, undefined);
-});
-
-test('引き継ぎメモは最も新しく更新されたworktreeのものを読み、未コミットの変更があればそれを優先する', async (t) => {
-  const repo = createRepository(t);
-  repo.commit('メモを書く', { [HANDOFF_PATH]: '# 本体のメモ\n' }, '2020-11-16T09:00:00+09:00');
-  const worktree = join(repo.root, 'wt');
-  repo.git('worktree', 'add', '-q', '-b', 'feat/x', worktree);
-  commitIn(worktree, 'メモを更新する', { [HANDOFF_PATH]: '# 別のworktreeのメモ\n' }, '2020-11-18T09:00:00+09:00');
-
-  const committed = await readRepository(git, { name: 'repo', path: repo.dir });
-  assert.deepEqual(committed.handoff, {
-    worktreePath: worktree, branch: 'feat/x', path: HANDOFF_PATH, updatedAt: '2020-11-18T09:00:00+09:00', uncommitted: false,
-    markdown: '# 別のworktreeのメモ\n', truncated: false,
-  });
-
-  // 本体のメモを書き換えて、まだコミットしていない。
-  repo.write(HANDOFF_PATH, '# 書きかけのメモ\n');
-  const changed = await readRepository(git, { name: 'repo', path: repo.dir });
-  assert.equal(changed.handoff?.worktreePath, repo.dir);
-  assert.equal(changed.handoff?.uncommitted, true);
-  assert.equal(changed.handoff?.markdown, '# 書きかけのメモ\n');
-  assert.ok(Date.parse(changed.handoff?.updatedAt ?? '') > Date.parse('2020-11-18T09:00:00+09:00'));
-});
-
-test('引き継ぎメモは上限で切り、リンクやworktreeの外を指すものは読まない', async (t) => {
-  const repo = createRepository(t);
-  // 3バイトの文字を並べ、上限が文字の途中に来るようにする。
-  const long = 'あ'.repeat(Math.ceil(MAX_HANDOFF_BYTES / 3) + 10);
-  repo.commit('長いメモ', { [HANDOFF_PATH]: long });
-  const truncated = await readRepository(git, { name: 'repo', path: repo.dir });
-  assert.equal(truncated.handoff?.truncated, true);
-  assert.ok(Buffer.byteLength(truncated.handoff?.markdown ?? '') <= MAX_HANDOFF_BYTES);
-  assert.ok(long.startsWith(truncated.handoff?.markdown ?? '-'));
-  assert.ok(!(truncated.handoff?.markdown ?? '').includes('�'));
-
-  const outside = join(repo.root, 'secret.md');
-  writeFileSync(outside, '# worktreeの外のファイル\n');
-  rmSync(join(repo.dir, HANDOFF_PATH));
-  symlinkSync(outside, join(repo.dir, HANDOFF_PATH));
-  assert.equal((await readRepository(git, { name: 'repo', path: repo.dir })).handoff, undefined);
-
-  // docs/ ごとworktreeの外を指している場合も読まない。
-  rmSync(join(repo.dir, 'docs'), { recursive: true });
-  mkdirSync(join(repo.root, 'elsewhere'));
-  writeFileSync(join(repo.root, 'elsewhere', 'HANDOFF.md'), '# 外のメモ\n');
-  symlinkSync(join(repo.root, 'elsewhere'), join(repo.dir, 'docs'));
-  assert.equal((await readRepository(git, { name: 'repo', path: repo.dir })).handoff, undefined);
 });
 
 test('読めないリポジトリ・worktreeは、理由だけを返す', async (t) => {
@@ -239,119 +184,16 @@ test('statusの出力から、名前の変更・衝突・未追跡を数え、�
   assert.equal(parseStatus('# branch.oid (initial)\0# branch.head (detached)\0').branch, undefined);
 });
 
-test('originのURLからは、GitHubの所有者と名前だけを取り出す', () => {
-  for (const url of ['https://github.com/example/inui.git', 'https://github.com/example/inui', 'https://github.com/example/inui/',
-    'git@github.com:example/inui.git', 'ssh://git@github.com/example/inui.git', 'https://x-access-token:secret@github.com/example/inui.git']) {
-    assert.deepEqual(parseGitHubRemote(url), { owner: 'example', name: 'inui' }, url);
-  }
-  for (const url of ['https://gitlab.com/example/inui.git', 'https://github.example.com/example/inui.git', 'https://github.com/example',
-    'https://github.com/example/inui/extra', 'https://github.com/ex ample/inui', '/root/develop/inui']) {
-    assert.equal(parseGitHubRemote(url), undefined, url);
-  }
-});
-
-test('未追跡のディレクトリの中のファイルも1件ずつ数え、新しく作った引き継ぎメモを未コミットとして読む', async (t) => {
+test('未追跡のディレクトリの中のファイルも1件ずつ数える', async (t) => {
   const repo = createRepository(t);
   repo.commit('最初のコミット', { 'a.txt': 'a\n' });
-  // docs/ ごと未追跡（新しく作った引き継ぎメモ）と、ファイルが3つある未追跡のディレクトリ。
-  repo.write(HANDOFF_PATH, '# 新しいメモ\n');
+  // ファイルが1つと3つある、未追跡のディレクトリ。
+  repo.write('docs/new.md', '# 新しい文書\n');
   for (const name of ['1', '2', '3']) repo.write(`notes/${name}.md`, name);
   const status = await readRepository(git, { name: 'repo', path: repo.dir });
   const changes = status.worktrees[0]?.changes;
   assert.equal(changes?.untracked, 4);
-  assert.deepEqual(changes?.files.map((file) => file.path).sort(), [HANDOFF_PATH, 'notes/1.md', 'notes/2.md', 'notes/3.md']);
-  assert.equal(status.handoff?.uncommitted, true);
-  assert.equal(status.handoff?.markdown, '# 新しいメモ\n');
-});
-
-test('確かめた後に docs がworktreeの外へのリンクに差し替えられても、外の本文は読まない', async (t) => {
-  const root = temporaryDirectory(t);
-  const worktree = join(root, 'wt');
-  mkdirSync(join(worktree, 'docs'), { recursive: true });
-  writeFileSync(join(worktree, HANDOFF_PATH), '# worktreeのメモ\n');
-  mkdirSync(join(root, 'outside'));
-  writeFileSync(join(root, 'outside', 'HANDOFF.md'), '# worktreeの外の本文\n');
-  // メモを確かめた後の git log の間に、docs を外へのリンクに差し替える。
-  const fake: GitRunner = async (cwd, args) => {
-    if (args[0] === 'rev-parse') return revParse(worktree, cwd, args);
-    if (args[0] === 'worktree') return `worktree ${worktree}\nHEAD ${'a'.repeat(40)}\nbranch refs/heads/main\n`;
-    if (args[0] === 'status') return `# branch.oid ${'a'.repeat(40)}\0# branch.head main\0`;
-    if (args[0] === 'log' && args.includes(HANDOFF_PATH)) {
-      rmSync(join(worktree, 'docs'), { recursive: true });
-      symlinkSync(join(root, 'outside'), join(worktree, 'docs'));
-      return '2026-11-19T09:00:00+09:00\n';
-    }
-    if (args[0] === 'log') return '';
-    throw new GitError('git_failed');
-  };
-  const status = await readRepository(fake, { name: 'wt', path: worktree });
-  // リポジトリとworktreeは読めていて、メモだけを読まない。
-  assert.deepEqual(status.worktrees.map((item) => [item.path, item.error]), [[worktree, undefined]]);
-  assert.equal(status.handoff, undefined);
-});
-
-test('iノードが同じでも、worktreeの外を指すリンクを経て開いたファイルは読まない（Linux）', { skip: process.platform !== 'linux' }, async (t) => {
-  const root = temporaryDirectory(t);
-  const worktree = join(root, 'wt');
-  mkdirSync(join(worktree, 'docs'), { recursive: true });
-  writeFileSync(join(worktree, HANDOFF_PATH), '# worktreeのメモ\n');
-  // 外にも同じファイル（同じiノード）を置き、確かめた後に docs を外へのリンクに差し替える。
-  // 開くファイルのiノードは確かめたものと同じになるため、iノードの比較だけでは外の場所から開いたことが分からない。
-  mkdirSync(join(root, 'outside'));
-  linkSync(join(worktree, HANDOFF_PATH), join(root, 'outside', 'HANDOFF.md'));
-  const fake: GitRunner = async (cwd, args) => {
-    if (args[0] === 'rev-parse') return revParse(worktree, cwd, args);
-    if (args[0] === 'worktree') return `worktree ${worktree}\nHEAD ${'a'.repeat(40)}\nbranch refs/heads/main\n`;
-    if (args[0] === 'status') return `# branch.oid ${'a'.repeat(40)}\0# branch.head main\0`;
-    if (args[0] === 'log' && args.includes(HANDOFF_PATH)) {
-      rmSync(join(worktree, 'docs'), { recursive: true });
-      symlinkSync(join(root, 'outside'), join(worktree, 'docs'));
-      return '2026-11-19T09:00:00+09:00\n';
-    }
-    if (args[0] === 'log') return '';
-    throw new GitError('git_failed');
-  };
-  const status = await readRepository(fake, { name: 'wt', path: worktree });
-  assert.deepEqual(status.worktrees.map((item) => [item.path, item.error]), [[worktree, undefined]]);
-  assert.equal(status.handoff, undefined);
-});
-
-test('確かめた後にメモがFIFOへ差し替えられても、開くところで止まらず、メモを読まない', { skip: process.platform === 'win32' }, async (t) => {
-  const root = temporaryDirectory(t);
-  const worktree = join(root, 'wt');
-  const fifo = join(worktree, HANDOFF_PATH);
-  mkdirSync(join(worktree, 'docs'), { recursive: true });
-  writeFileSync(fifo, '# worktreeのメモ\n');
-  const fake: GitRunner = async (cwd, args) => {
-    if (args[0] === 'rev-parse') return revParse(worktree, cwd, args);
-    if (args[0] === 'worktree') return `worktree ${worktree}\nHEAD ${'a'.repeat(40)}\nbranch refs/heads/main\n`;
-    if (args[0] === 'status') return `# branch.oid ${'a'.repeat(40)}\0# branch.head main\0`;
-    if (args[0] === 'log' && args.includes(HANDOFF_PATH)) {
-      rmSync(fifo);
-      execFileSync('mkfifo', [fifo]);
-      return '2026-11-19T09:00:00+09:00\n';
-    }
-    if (args[0] === 'log') return '';
-    throw new GitError('git_failed');
-  };
-  // 書き手が現れるまで開くところで止まった場合は、書き手として開いて止まりを解き、テストを終わらせる。
-  let blocked = false;
-  const timer = setTimeout(() => {
-    blocked = true;
-    try {
-      closeSync(openSync(fifo, constants.O_WRONLY | constants.O_NONBLOCK));
-    } catch {
-      // 読み手がいなければ開けない。止まっていないため、そのままでよい。
-    }
-  }, 5_000);
-  try {
-    const status = await readRepository(fake, { name: 'wt', path: worktree });
-    assert.equal(blocked, false);
-    assert.deepEqual(status.worktrees.map((item) => [item.path, item.error]), [[worktree, undefined]]);
-    assert.equal(status.handoff, undefined);
-  } finally {
-    clearTimeout(timer);
-  }
+  assert.deepEqual(changes?.files.map((file) => file.path).sort(), ['docs/new.md', 'notes/1.md', 'notes/2.md', 'notes/3.md']);
 });
 
 test('パスの途中に改行や空行があるworktreeは、切れたパスや別の場所を読まない', async (t) => {
@@ -436,49 +278,12 @@ test('リポジトリの設定に関わらず、コミットの件名をUTF-8で
   assert.equal(status.worktrees[0]?.commits[0]?.subject, 'café crème');
 });
 
-test('ignore対象で status に出ない新しい引き継ぎメモも、未コミットとして読む', async (t) => {
-  const repo = createRepository(t);
-  repo.commit('メモをignoreする', { '.gitignore': `${HANDOFF_PATH}\n` });
-  repo.write(HANDOFF_PATH, '# ignoreされたメモ\n');
-  const status = await readRepository(git, { name: 'repo', path: repo.dir });
-  assert.deepEqual(status.worktrees[0]?.changes.files, []);
-  assert.equal(status.handoff?.uncommitted, true);
-  assert.equal(status.handoff?.markdown, '# ignoreされたメモ\n');
-});
-
-test('引き継ぎメモの履歴を読めなかったworktreeは、未コミットとして扱わず、メモの候補にしない', async (t) => {
-  const root = temporaryDirectory(t);
-  for (const [name, memo] of [['main', '# 本体のメモ\n'], ['wt', '# 古いメモ\n']] as const) {
-    mkdirSync(join(root, name, 'docs'), { recursive: true });
-    writeFileSync(join(root, name, HANDOFF_PATH), memo);
-  }
-  const sha = 'a'.repeat(40);
-  const fake: GitRunner = async (cwd, args) => {
-    if (args[0] === 'rev-parse') return revParse(`${root}/main`, cwd, args);
-    if (args[0] === 'worktree') {
-      return `worktree ${root}/main\nHEAD ${sha}\nbranch refs/heads/main\n\nworktree ${root}/wt\nHEAD ${sha}\nbranch refs/heads/feat/x\n`;
-    }
-    if (args[0] === 'status') return `# branch.oid ${sha}\0# branch.head main\0`;
-    if (args[0] === 'log' && args.includes(HANDOFF_PATH)) {
-      // 本体のメモは過去にコミットしたもの。worktreeのメモ（今日checkoutした古いもの）は、履歴の読み取りが時間切れになる。
-      if (cwd === `${root}/main`) return '2026-11-01T09:00:00+09:00\n';
-      throw new GitError('timeout');
-    }
-    if (args[0] === 'log') return '';
-    throw new GitError('git_failed');
-  };
-  const status = await readRepository(fake, { name: 'repo', path: `${root}/main` });
-  assert.equal(status.handoff?.worktreePath, `${root}/main`);
-  assert.equal(status.handoff?.uncommitted, false);
-  assert.equal(status.handoff?.markdown, '# 本体のメモ\n');
-});
-
 test('部分クローンで足りないオブジェクトがあっても取りに行かず（通信せず）、リポジトリに書き込まない', async (t) => {
   const source = createRepository(t);
-  source.commit('メモを書く', { [HANDOFF_PATH]: '# 最初のメモ\n' });
+  source.commit('最初のコミット', { 'docs/a.md': '# 最初の文書\n' });
   source.commit('別のファイルを足す', { 'a.txt': 'a\n' });
   source.git('config', 'uploadpack.allowFilter', 'true');
-  // treeを持たない部分クローン。最新のコミットのtreeだけはcheckoutで取得し、メモの履歴をたどるのに要る古いtreeは持たない。
+  // treeを持たない部分クローン。最新のコミットのtreeだけはcheckoutで取得し、古いtreeは持たない。
   const clone = join(source.root, 'clone');
   execFileSync('git', ['clone', '-q', '--filter=tree:0', `file://${source.dir}`, clone], { env: SETUP_ENV });
   // リポジトリの設定でプロトコルごとに許可していても（protocol.allow より優先される）、通信しない。
@@ -488,6 +293,5 @@ test('部分クローンで足りないオブジェクトがあっても取り�
   const status = await readRepository(git, { name: 'clone', path: clone });
   assert.deepEqual(packs(), before);
   assert.equal(status.worktrees[0]?.error, undefined);
-  // 履歴を読めないメモは選ばない。
-  assert.equal(status.handoff, undefined);
+  assert.deepEqual(status.worktrees[0]?.commits.map((commit) => commit.subject), ['別のファイルを足す', '最初のコミット']);
 });
