@@ -53,7 +53,7 @@ test('HTTPエラーの未完了の本文受信を中止し、保存POSTを自動
   assert.equal(signal?.aborted, true);
   // 固定形式（英小文字と_、40文字まで）でないコードは採用しない。ヘッダーに入れられるASCIIの値で、HTTPの失敗として確かめる。
   for (const code of ['secret <b>', 'Upstream_Auth', 'a'.repeat(41)]) {
-    await assert.rejects(fetchJson('/api/tasks/github', { fetchImpl: async () => ({
+    await assert.rejects(fetchJson('/api/tasks/local', { fetchImpl: async () => ({
       ok: false, status: 502, headers: new Headers({ 'X-Error-Code': code }), json: async () => ({}),
     } as Response) }), (error: unknown) => error instanceof ApiError && error.kind === 'http' && error.status === 502
       && error.code === undefined);

@@ -20,8 +20,6 @@ export const POC_CASES = [
   // 音声入力では「Markdown」がカタカナで入力される。
   { id: 'markdown-katakana', text: 'マークダウンを見やすくしたい', expected: 'markdown_view' },
   { id: 'task-mine', text: '自分のタスクを確認したい', expected: 'task_board' },
-  { id: 'task-github-issues', text: 'GitHubのIssueを一覧で見たい', expected: 'task_board' },
-  { id: 'task-review', text: 'レビュー待ちのプルリクを確認したい', expected: 'task_board' },
   { id: 'task-memo', text: 'やることをメモしておきたい', expected: 'task_board' },
   { id: 'whiteboard-open', text: 'ホワイトボードを開きたい', expected: 'whiteboard' },
   { id: 'whiteboard-draw', text: '絵を描きたい', expected: 'whiteboard' },
@@ -30,6 +28,9 @@ export const POC_CASES = [
   { id: 'unsupported-expense', text: '交通費を精算したい', expected: 'unsupported_feature' },
   { id: 'unsupported-schedule', text: '山田太郎さんと佐藤花子さんの予定を確認したい', expected: 'unsupported_feature' },
   { id: 'unsupported-backlog', text: 'Backlogの課題を見たい', expected: 'unsupported_feature' },
+  // GitHubの連携もIssue #52で外したため、以前はタスク画面だった2件を対象外の機能へ移した。
+  { id: 'unsupported-github-issues', text: 'GitHubのIssueを一覧で見たい', expected: 'unsupported_feature' },
+  { id: 'unsupported-github-review', text: 'レビュー待ちのプルリクを確認したい', expected: 'unsupported_feature' },
   { id: 'unsupported-merge', text: 'プルリクエストをマージしたい', expected: 'unsupported_operation' },
   { id: 'unsupported-schedule-delete', text: '山田太郎さんの予定を削除したい', expected: 'unsupported_operation' },
   { id: 'unsupported-schedule-create', text: '佐藤さんと鈴木さんの会議を登録したい', expected: 'unsupported_operation' },

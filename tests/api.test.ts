@@ -191,7 +191,6 @@ test('APIと静的配信の完了を区別し、URL・ヘッダー・タスク�
   const privateDetail = 'test-only-private-request-data';
   const requests = [
     { path: '/api/tasks/local', status: 200, level: 'info', route: '/api/tasks/local', code: undefined },
-    { path: '/api/tasks/github', status: 200, level: 'info', route: '/api/tasks/github', code: undefined },
     { path: '/api/whiteboards', status: 200, level: 'info', route: '/api/whiteboards', code: undefined },
     { path: '/api/tasks/local?private=' + privateDetail, status: 400, level: 'warn', route: '/api/tasks/local', code: 'invalid_input' },
     { path: '/' + privateDetail, status: 404, level: 'warn', route: 'other', code: 'not_found' },
@@ -292,12 +291,12 @@ test('ポートを変更しても選択したloopback Hostと同一Originだけ�
   assert.equal((await store.list()).length, 0);
 });
 
-test('廃止した予定比較の判定は受け付けず、社員・予定のAPIも提供しない', async (t) => {
+test('廃止した予定比較の判定は受け付けず、社員・予定や削除した連携（GitHub・作業の再開）のAPIも提供しない', async (t) => {
   const h = await harness(t, async () => ({ kind: 'screen', intent: 'schedule_compare', ui: 'schedule_compare' }));
   const response = await h.post('/api/intent', { text: '山田太郎さんと佐藤花子さんの予定を確認したい' });
   assert.equal(response.status, 502);
   assert.equal(response.headers.get('X-Error-Code'), 'invalid_response');
-  for (const path of ['/api/employees', '/api/schedules?date=2026-11-03']) {
+  for (const path of ['/api/employees', '/api/schedules?date=2026-11-03', '/api/tasks/github', '/api/resume']) {
     assert.equal((await h.get(path)).status, 404);
   }
   // 画面の判定に人名などの引数を付けない。

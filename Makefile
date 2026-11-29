@@ -66,7 +66,7 @@ app-ui-check: app-build ## DOM上でタスク保存・Markdown表示・人名選
 
 app-replay-check: ## 保存した20件の実NLI応答と現コアを再照合する（推論・通信なし）
 	@mkdir -p -m 700 .local-poc
-	@node scripts/poc-probe.mjs --replay docs/poc-nli-responses-2026-11-18.jsonl > .local-poc/replay-verification.json
+	@node scripts/poc-probe.mjs --replay docs/poc-nli-responses-2026-11-30.jsonl > .local-poc/replay-verification.json
 	@node -p 'JSON.stringify(JSON.parse(require("node:fs").readFileSync(".local-poc/replay-verification.json", "utf8")).summary)'
 
 app-check: app-ui-check app-replay-check ## コア・API・永続化・UIのテストと型・差分を検証する
