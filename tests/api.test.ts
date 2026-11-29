@@ -68,6 +68,20 @@ test('Intentでタスク画面を開くだけでは保存せず、明示した�
   assert.equal((await h.remove('/api/tasks/local/' + task.id)).status, 404);
 });
 
+test('作業の再開画面のIntentを受け付け、別の画面を指すUIは拒否する', async (t) => {
+  const opened = await harness(t, async () => ({ kind: 'screen', intent: 'work_resume', ui: 'work_resume' }));
+  const response = await opened.post('/api/intent', { text: '作業を再開したい' });
+  assert.equal(response.status, 200);
+  assert.deepEqual(await response.json(), { kind: 'screen', intent: 'work_resume', ui: 'work_resume' });
+  for (const decision of [
+    { kind: 'screen', intent: 'work_resume', ui: 'task_board' },
+    { kind: 'screen', intent: 'task_board', ui: 'work_resume' },
+  ]) {
+    const h = await harness(t, async () => decision);
+    assert.equal((await h.post('/api/intent', { text: '作業を再開したい' })).status, 502);
+  }
+});
+
 test('タスクの件名・完了状態・ID・余分キーを検証し、不正な入力を保存しない', async (t) => {
   const h = await harness(t);
   for (const body of [{ title: '' }, { title: ' '.repeat(3) }, { title: 'a'.repeat(201) }, { title: 42 },

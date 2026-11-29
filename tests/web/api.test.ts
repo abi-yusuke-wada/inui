@@ -14,8 +14,8 @@ test('新しい要求と画面の破棄は、以前の応答の反映を無効�
   assert.equal(second.isCurrent(), false);
 });
 
-test('許可した3画面だけを開き、画面への引数や削除した画面を拒否する', () => {
-  for (const screen of ['markdown_view', 'task_board', 'whiteboard'] as const) {
+test('許可した4画面だけを開き、画面への引数や削除した画面を拒否する', () => {
+  for (const screen of ['markdown_view', 'task_board', 'whiteboard', 'work_resume'] as const) {
     assert.deepEqual(parseDecision({ kind: 'screen', intent: screen, ui: screen }), { kind: 'screen', intent: screen, ui: screen });
   }
   assert.throws(() => parseDecision({ kind: 'screen', intent: 'task_board', ui: 'admin' }), ApiError);

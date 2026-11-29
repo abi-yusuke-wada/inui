@@ -13,11 +13,11 @@ import { appOrigin, DEFAULT_APP_PORT } from './local-config.ts';
 import { logRoute } from './logger.ts';
 import type { Logger } from './logger.ts';
 
-const SCREEN_INTENTS = ['markdown_view', 'task_board', 'whiteboard'];
+const SCREEN_INTENTS = ['markdown_view', 'task_board', 'whiteboard', 'work_resume'];
 const NOTICES = {
   unsupported_feature: 'この機能は今回の対象に含まれていません。',
   unsupported_operation: 'この操作は今回の対象に含まれていません。',
-  clarify: '目的を特定できませんでした。文書・タスク・ホワイトボードのどれを扱いたいか入力してください。',
+  clarify: '目的を特定できませんでした。文書・タスク・ホワイトボード・作業の再開のどれを扱いたいか入力してください。',
 };
 const SAFE_METHODS = ['GET', 'HEAD'];
 interface AppOptions {

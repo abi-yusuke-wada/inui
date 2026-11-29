@@ -8,11 +8,13 @@ import type { Notice, Screen } from './api.ts';
 const MarkdownViewer = lazy(() => import('@inui/feature-markdown/web'));
 const TaskBoard = lazy(() => import('@inui/feature-tasks/web'));
 const Whiteboard = lazy(() => import('@inui/feature-whiteboard/web'));
+const ResumeView = lazy(() => import('@inui/feature-resume/web'));
 
 const SCREEN_LABELS: Record<Screen, string> = {
   markdown_view: 'Markdown表示',
   task_board: 'タスク',
   whiteboard: 'ホワイトボード',
+  work_resume: '作業の再開',
 };
 const NOTICE_TITLES: Record<Notice, string> = {
   unsupported_feature: 'この機能はまだ利用できません',
@@ -20,15 +22,15 @@ const NOTICE_TITLES: Record<Notice, string> = {
   clarify: 'もう少し詳しく教えてください',
 };
 const NOTICE_MESSAGES: Record<Notice, string> = {
-  unsupported_feature: 'Markdownの表示・タスクの確認・ホワイトボードをご利用いただけます。',
+  unsupported_feature: 'Markdownの表示・タスクの確認・ホワイトボード・作業の再開をご利用いただけます。',
   unsupported_operation: 'PRのマージ、Issue・PRの作成やクローズ、予定の登録・削除は、この画面では行えません。',
-  clarify: '文書・タスク・ホワイトボードのどれを扱いたいか、用件を添えて入力してください。',
+  clarify: '文書・タスク・ホワイトボード・作業の再開のどれを扱いたいか、用件を添えて入力してください。',
 };
-const EXAMPLES = ['Markdownを見やすく表示したい', '自分のタスクを確認したい', 'ホワイトボードに絵を描きたい'];
+const EXAMPLES = ['Markdownを見やすく表示したい', '自分のタスクを確認したい', 'ホワイトボードに絵を描きたい', '作業を再開したい'];
 type MenuItem = readonly [Screen | 'unsupported_feature', string];
 const MENU: Record<'documents' | 'work', { label: string; items: readonly MenuItem[] }> = {
   documents: { label: '文書', items: [['markdown_view', 'Markdown表示'], ['whiteboard', 'ホワイトボード'], ['unsupported_feature', '文書検索']] },
-  work: { label: '仕事', items: [['task_board', 'タスク'], ['unsupported_feature', '会議室予約']] },
+  work: { label: '仕事', items: [['task_board', 'タスク'], ['work_resume', '作業の再開'], ['unsupported_feature', '会議室予約']] },
 };
 // 会話の履歴は画面の中だけに持ち、再読み込みで消す。長く使っても増え続けないよう古いものから捨てる。
 const MAX_ENTRIES = 40;
@@ -267,6 +269,7 @@ export function App() {
             {view.screen === 'markdown_view' && <MarkdownViewer />}
             {view.screen === 'task_board' && <TaskBoard />}
             {view.screen === 'whiteboard' && <Whiteboard onUnsavedChange={reportUnsaved} />}
+            {view.screen === 'work_resume' && <ResumeView />}
           </Suspense>
         </ScreenBoundary>}
       </section>

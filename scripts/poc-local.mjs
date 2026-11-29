@@ -91,7 +91,7 @@ const WARM_UP_TIMEOUT_MS = 120_000;
 
 /**
  * 推論サーバーを起動した直後の最初の判定は、2件目以降より遅い（実測で約2倍。PCが混んでいると25秒の期限を超え得る）。
- * 推論サーバー自身の準備（warm-up）は短い英語の問いだけなので、inuiと同じ形（日本語の入力と6候補）の判定を1回流しておく。
+ * 推論サーバー自身の準備（warm-up）は短い英語の問いだけなので、inuiと同じ形（日本語の入力と7候補）の判定を1回流しておく。
  * 応答はコアと同じ検証を通し、内容は使わない。
  */
 export async function warmUpLocalJev({ fetchImpl = globalThis.fetch, signal } = {}) {

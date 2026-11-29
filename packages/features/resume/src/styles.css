@@ -1,0 +1,36 @@
+/* 作業の再開の画面。共通の部品（panel・status-pill・empty-state等）は入口の styles.css で定義する。 */
+.resume-panel > .text-button { margin-bottom: 12px; }
+.resume-note { color: var(--muted); font-size: .8rem; margin-bottom: 14px; }
+.resume-repository { background: #f7f9f4; border: 1px solid #e0e7d9; border-radius: 12px; padding: 18px; min-width: 0; }
+.resume-repository + .resume-repository { margin-top: 18px; }
+.resume-repository-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 12px; margin-bottom: 12px; }
+.resume-repository-heading h3 { margin: 0; }
+.resume-path { color: var(--muted); font-size: .76rem; overflow-wrap: anywhere; }
+.resume-time { margin-left: auto; color: var(--muted); font-size: .76rem; }
+.resume-error { color: #8b382b; font-size: .85rem; }
+.resume-block + .resume-block { margin-top: 16px; }
+.resume-block h4 { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; font-size: .9rem; }
+.resume-count { color: var(--muted); font-size: .75rem; font-weight: 500; }
+.resume-meta { color: var(--muted); font-size: .76rem; margin: 4px 0; overflow-wrap: anywhere; }
+/* 引き継ぎメモはMarkdownとして解釈せず、書かれた文字のまま折り返して表示する。 */
+.resume-handoff {
+  background: #fff; border: 1px solid #e2e8db; border-radius: 8px; padding: 12px 14px; margin: 6px 0 0;
+  max-height: 28rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font-size: .8rem; line-height: 1.6;
+}
+.resume-list { list-style: none; padding: 0; margin: 0; }
+.resume-item { background: #fff; border: 1px solid #e2e8db; border-radius: 8px; padding: 10px 12px; font-size: .85rem; min-width: 0; }
+.resume-item + .resume-item { margin-top: 8px; }
+.resume-item > a { display: flex; flex-direction: column; gap: 3px; text-decoration: none; color: inherit; overflow-wrap: anywhere; }
+.resume-item > a:hover span:last-child { text-decoration: underline; }
+.resume-key { color: #607c50; font-size: .72rem; font-weight: 600; }
+.resume-tags { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; margin: 8px 0 0; color: var(--muted); font-size: .72rem; overflow-wrap: anywhere; }
+.resume-tags .status-pill { background: #eef3eb; color: #3d5a44; padding: 2px 8px; }
+/* CIの失敗と修正の依頼は、エラーの案内と同じ色で目立たせる。 */
+.resume-tags .status-pill.resume-alert { background: #fff2ee; color: #8b382b; }
+.resume-branch { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px; margin: 0; overflow-wrap: anywhere; }
+.resume-upstream { color: #607c50; font-size: .76rem; }
+.resume-files, .resume-commits { list-style: none; padding: 0; margin: 6px 0 0; font-size: .78rem; }
+.resume-files li, .resume-commits li { overflow-wrap: anywhere; }
+.resume-files li + li, .resume-commits li + li { margin-top: 2px; }
+.resume-files code, .resume-commits code { color: #607c50; font-size: .74rem; }
+.resume-commits time { color: var(--muted); }

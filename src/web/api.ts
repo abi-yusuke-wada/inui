@@ -11,13 +11,13 @@ export function errorMessage(error: unknown, action: string): string {
   return kitErrorMessage(error, action);
 }
 
-export type Screen = 'markdown_view' | 'task_board' | 'whiteboard';
+export type Screen = 'markdown_view' | 'task_board' | 'whiteboard' | 'work_resume';
 export type Notice = 'unsupported_feature' | 'unsupported_operation' | 'clarify';
 export type Decision =
   | { kind: 'screen'; intent: Screen; ui: Screen }
   | { kind: 'notice'; intent: Notice; message: string };
 
-export const SCREENS: readonly Screen[] = ['markdown_view', 'task_board', 'whiteboard'];
+export const SCREENS: readonly Screen[] = ['markdown_view', 'task_board', 'whiteboard', 'work_resume'];
 const NOTICES: readonly Notice[] = ['unsupported_feature', 'unsupported_operation', 'clarify'];
 
 /** 許可した画面だけを開く。画面への引数（人名など）は受け取らない。 */

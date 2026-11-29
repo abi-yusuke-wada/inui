@@ -94,11 +94,11 @@ test('準備の判定に失敗しても起動は続け、最初の判定が遅�
 });
 
 test('準備の判定はinuiと同じ形の問いを推論サーバーへ送り、応答をコアと同じ規則で検証する', async () => {
-  const intents = ['markdown_view', 'task_board', 'whiteboard', 'unsupported_feature', 'unsupported_operation', 'unspecified_request'];
+  const intents = ['markdown_view', 'task_board', 'whiteboard', 'work_resume', 'unsupported_feature', 'unsupported_operation', 'unspecified_request'];
   const valid = {
     model: 'nli-deberta-large', usage: { input_tokens: 10, output_tokens: 1 },
     answers: { intent: { type: 'choice', choice: 'task_board', confidence: 0.7,
-      probabilities: Object.fromEntries(intents.map((intent) => [intent, intent === 'task_board' ? 0.7 : 0.06])) } },
+      probabilities: Object.fromEntries(intents.map((intent) => [intent, intent === 'task_board' ? 0.7 : 0.05])) } },
   };
   const calls = [];
   await warmUpLocalJev({ fetchImpl: async (url, init) => { calls.push({ url, init }); return Response.json(valid); } });

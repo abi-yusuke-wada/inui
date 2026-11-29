@@ -7,10 +7,10 @@ import { APP_NAME, appPort, appOrigin } from '../src/local-config.ts';
 
 const REVISION = 'cf44676c28ba7312e5c5f8f8d2c22b3e0c9cdae2';
 const ENGINE_TRANSPORT = 'in-process-local-jev-engine';
-const SCREENS = ['markdown_view', 'task_board', 'whiteboard'];
+const SCREENS = ['markdown_view', 'task_board', 'whiteboard', 'work_resume'];
 const NOTICES = ['unsupported_feature', 'unsupported_operation', 'clarify'];
 
-// Issue #10で題材を入れ替えた20入力（MVP.md）。申請を題材にした13入力はjev-probe.mjsに履歴として残す。
+// Issue #10で題材を入れ替えた20入力に、Issue #33で作業の再開の3件を加えた23入力（MVP.md）。申請を題材にした13入力はjev-probe.mjsに履歴として残す。
 // 予定比較は廃止し、予定の確認は対象外の機能、予定の削除・登録は対象外の操作として案内する。
 // Backlogの連携も外したため、Backlogの課題の確認は対象外の機能として案内する。
 export const POC_CASES = [
@@ -26,6 +26,9 @@ export const POC_CASES = [
   { id: 'whiteboard-open', text: 'ホワイトボードを開きたい', expected: 'whiteboard' },
   { id: 'whiteboard-draw', text: '絵を描きたい', expected: 'whiteboard' },
   { id: 'whiteboard-sketch', text: '設計の図を手書きでラフに描きたい', expected: 'whiteboard' },
+  { id: 'resume-continue', text: 'inuiの続きをやりたい', expected: 'work_resume' },
+  { id: 'resume-where', text: 'どこまでやったっけ', expected: 'work_resume' },
+  { id: 'resume-restart', text: '作業を再開したい', expected: 'work_resume' },
   { id: 'unsupported-room', text: '会議室を予約したい', expected: 'unsupported_feature' },
   { id: 'unsupported-expense', text: '交通費を精算したい', expected: 'unsupported_feature' },
   { id: 'unsupported-schedule', text: '山田太郎さんと佐藤花子さんの予定を確認したい', expected: 'unsupported_feature' },
