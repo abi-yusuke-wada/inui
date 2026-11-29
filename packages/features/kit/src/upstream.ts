@@ -64,10 +64,21 @@ export async function requestJson(
   }
 }
 
-/** ISO 8601形式の日時かを確かめる（値の変換はしない）。 */
+// 時刻は 00:00:00〜23:59:59 だけを形式で受け付ける。
+const timestamp = /^(\d{4})-(\d{2})-(\d{2})T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/;
+
+/** ISO 8601形式の、実在する日時かを確かめる（値の変換はしない）。 */
 export function isTimestamp(value: unknown): value is string {
-  return typeof value === 'string' && value.length <= 40
-    && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$/.test(value)
+  if (typeof value !== 'string' || value.length > 40) return false;
+  const match = timestamp.exec(value);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  // Date.parse は2月30日などを翌月へ繰り上げて受け付けるため、月の日数とうるう年を年月日で確かめる。
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
     && Number.isFinite(Date.parse(value));
 }
 
