@@ -15,7 +15,7 @@
 
 | 案 | 費用・作業負担 | 判断 |
 | --- | --- | --- |
-| `sqld`（libsql-server）を直接動かす | nixpkgsの `sqld` だけを開発環境に足す（nixos-26.05は0.24.32）。既定で `127.0.0.1` で待ち受け、データは指定したディレクトリに残る。既存のSQLiteファイルを取り込む専用のオプションはない。新機能の開発はTurso側へ移っており、libSQLは保守のみ（[libsqlのREADME](https://github.com/tursodatabase/libsql/blob/main/README.md)）。Turso Cloudと同じプロトコル（HTTPのHrana）で接続できる | 採用 |
+| `sqld`（libsql-server）を直接動かす | nixpkgsの `sqld` だけを開発環境に足す（nixos-26.05は0.24.32）。既定で `127.0.0.1` で待ち受け、データは指定したディレクトリに残る。認証なしでは別のOriginからのSQLも受け付けるため、JWTの認証を付ける（下の「決定」）。既存のSQLiteファイルを取り込む専用のオプションはない。新機能の開発はTurso側へ移っており、libSQLは保守のみ（[libsqlのREADME](https://github.com/tursodatabase/libsql/blob/main/README.md)）。Turso Cloudと同じプロトコル（HTTPのHrana）で接続できる | 採用 |
 | `turso dev`（Turso CLI） | 中身は `sqld` を起動するだけで、`turso-cli` と `sqld` の両方が要る。`0.0.0.0` で待ち受け（LANから接続できる）、データは一時ディレクトリから指定のファイルへリンクを張り、終了時はsqldを即座に止める。既存のファイルはWALモードでないと失敗する（[turso-cli #582](https://github.com/tursodatabase/turso-cli/issues/582)、[dev.go](https://github.com/tursodatabase/turso-cli/blob/main/internal/cmd/dev.go)） | 不採用 |
 | PostgreSQL・MySQLのローカルサーバー | SQLの方言が違い（STRICT表、`json_valid`）、表の定義・マイグレーション・保存処理の書き直しになる。Turso（ADR-0001）ともずれる | 不採用 |
 
@@ -35,12 +35,13 @@
 
 ## 決定
 
-- 普段使いのデータは、本体のチェックアウトで動かす `sqld` に保存する。待ち受けは `127.0.0.1:8767`（推論サーバーの8765、アプリの8766と重ならない番号）、データは本体の `.local-poc/sqld/`（Gitの管理対象外、所有者だけが開ける）に置く。認証は付けない（loopbackだけで待ち受けるため）。
+- 普段使いのデータは、本体のチェックアウトで動かす `sqld` に保存する。待ち受けは `127.0.0.1:8767`（推論サーバーの8765、アプリの8766と重ならない番号）、データは本体の `.local-poc/sqld/`（Gitの管理対象外、所有者だけが開ける）に置く。
+- `sqld` には認証を付ける（`--auth-jwt-key-file`）。当初は loopback だけで待ち受けるため認証を付けない方針だったが、`sqld` 0.24.32 は認証なしだと `Access-Control-Allow-Origin: *` を返し、`text/plain` のPOST（ブラウザが事前の確認なしで送れる形）でもSQLを受け付けるため、ブラウザで開いた別のサイトのページからタスクやボードを読み書きできた（PR #56 のレビューの指摘。実際の `sqld` で確かめた）。鍵の組（Ed25519）は本体の `.local-poc/sqld-auth/`（所有者だけが読める）に初回の起動で作り、`sqld` には公開鍵を、アプリ・`app-reset`・`db-backup`・`db-restore` には秘密鍵で作ったトークン（EdDSAのJWT、期限なし）を使わせる（`src/db-auth.ts`、環境変数 `INUI_DB_KEY_DIR`）。トークンはログ・応答に含めない。新しい依存は増えない（`node:crypto`）。起動スクリプトは、トークンのない問い合わせが拒否されることも確かめ、認証のない `sqld` は再利用しない。
 - アプリは、環境変数 `INUI_DB_URL`（`http://127.0.0.1:<ポート>` か `http://localhost:<ポート>` だけを受け付ける）があればlibSQLのサーバーへ、なければ従来どおりローカルのSQLiteファイルへ接続する。接続先の値はログ・応答に含めない。
 - `make app-dev`・`app-smoke` は、本体のチェックアウトで実行したときだけ、`sqld` を起動（起動済みなら再利用）し、アプリに `INUI_DB_URL` を渡す。worktreeでは起動せず、利用者が `INUI_DB_URL` を設定した場合だけ共有のサーバーに接続する。
 - 接続口（`Database`）の実装を `@inui/feature-kit/db` に足す。業務機能の保存処理は変えない。1回に渡すSQLは1文だけ、トランザクションの区切りは `batch` だけという約束は、サーバーでも守る。トランザクションの区切りの文かどうかは、先頭の空白・コメントに加えて空の文（`;`）も読み飛ばして判定する（SQLiteもsqldも先頭の空の文を読み飛ばすため、`; COMMIT` で `batch` の途中で確定できた。ローカルの実装にもあった穴で、PR #56 のレビューで見つかり、両方を直した）。
 - アプリの `/api/health` は、接続先の識別子（URLかファイルのパスから作るハッシュ。値そのものは返さない）も返す。起動スクリプトは、ビルドに加えてこの識別子も照合し、同じビルドでも別のDBに接続したアプリは再利用しない（PR #56 のレビューの指摘）。
-- 本体の `app.sqlite` のデータは0件のため、自動では引き継がない（サーバーは空から始め、起動時のマイグレーションで表を作る）。旧題材の `applications`・`metadata` 表も持ち込まない。ファイルにデータがある場合は、DBサーバーの起動中に `make db-restore FILE=.local-poc/app.sqlite` で写せる（DBサーバーの内容は、ファイルの内容に置き換わる。PR #56 のレビューの指摘）。
+- 本体の `app.sqlite` のデータは0件のため、自動では引き継がない（サーバーは空から始め、起動時のマイグレーションで表を作る）。旧題材の `applications`・`metadata` 表も持ち込まない。ファイルにデータがある場合は、DBサーバーの起動中に `make db-restore FILE=.local-poc/app.sqlite` で写せる（DBサーバーの内容は、ファイルの内容に置き換わる。PR #56 のレビューの指摘）。戻すときは、元のファイルを変えずに一時的な複製を作り、複製にマイグレーションを適用してから写す（看板の列がない以前の版のファイルでも、完了したタスクを完了のまま写すため。同じくレビューの指摘）。
 - バックアップと戻し方は、接続口（`Database`）を通して業務データの表（`local_tasks`・`whiteboards`）の行を写す形にする。`make db-backup` は接続先の行を新しいSQLiteファイル（`.local-poc/backups/app-<日時>.sqlite`、表はマイグレーションで作る）へ書き出し、`make db-restore` はそのファイルの行で接続先の行を置き換える。置き換えは1つのトランザクションで行い、途中で失敗したら元のまま残す。サーバーを止めずに実行でき、sqldの内部のファイル形式に依存しない。
 - サーバーへ同梱するクライアントの依存（`ws` 等のCommonJS）がNode標準のモジュールを読めるよう、ESMのビルドの先頭で `require` を用意する（`createRequire`）。用意しないと、DBの設定に関わらず、アプリが読み込みの時点で落ちた（2026-11-30に確認）。
 

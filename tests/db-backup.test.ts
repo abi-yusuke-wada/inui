@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
 import { TaskStore } from '@inui/feature-tasks/store';
@@ -93,6 +94,26 @@ test('戻すときは、接続先の業務データをバックアップの内�
   const fresh = join(directory, 'fresh.sqlite');
   assert.deepEqual(await restoreBackup(source, { path: fresh }), { local_tasks: 2, whiteboards: 1 });
   assert.deepEqual(await snapshot(fresh), await snapshot(source));
+});
+
+test('看板の列がない以前の版のファイルから戻しても、完了したタスクは完了のまま写り、元のファイルは変えない', async (t) => {
+  const directory = temporaryDirectory(t);
+  // マイグレーションの仕組みより前の版の app.sqlite（statusの列も、適用の記録もない）。
+  const legacy = join(directory, 'legacy.sqlite');
+  const old = new DatabaseSync(legacy);
+  old.exec(`CREATE TABLE local_tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, done INTEGER NOT NULL, created_at TEXT NOT NULL) STRICT;
+    INSERT INTO local_tasks VALUES ('00000000-0000-4000-8000-000000000001', '終わった作業', 1, '2026-11-01T00:00:00.000Z'),
+      ('00000000-0000-4000-8000-000000000002', 'まだの作業', 0, '2026-11-02T00:00:00.000Z');`);
+  old.close();
+  const original = readFileSync(legacy);
+  const target = join(directory, 'app.sqlite');
+  assert.deepEqual(await restoreBackup(legacy, { path: target }), { local_tasks: 2, whiteboards: 0 });
+  const { db } = await openAppDatabase(target);
+  const tasks = await new TaskStore(db).list();
+  await db.close();
+  assert.deepEqual(tasks.map((task) => [task.title, task.status, task.done]).sort(),
+    [['まだの作業', 'todo', false], ['終わった作業', 'done', true]]);
+  assert.deepEqual(readFileSync(legacy), original);
 });
 
 test('写す途中で失敗したら、写し先は元のまま残る', async (t) => {

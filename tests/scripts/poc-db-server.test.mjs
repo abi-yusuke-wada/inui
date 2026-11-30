@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { databaseToken, ensureDatabaseKeys } from '../../src/db-auth.ts';
 
 // ビルドしたサーバー（dist/server.js）を実際に起動して確かめる。同梱した依存（libSQLのクライアントが使うws等）の
 // 読み込みで落ちないこと、DBサーバーへ保存した内容が起動し直しても残ることを見る（ADR-0013）。
@@ -36,6 +37,26 @@ function start(t, command, args, env) {
   return { exited, stop, output: () => output };
 }
 
+/**
+ * 認証を求める形（make app-dev と同じ）で空のsqldを起動し、接続先とトークンを返す。
+ * トークンのない問い合わせが拒否されることも確かめる。
+ */
+async function startDatabase(t, directory) {
+  const port = await freePort();
+  const url = `http://127.0.0.1:${port}`;
+  const keyDir = join(directory, 'sqld-auth');
+  const publicKey = ensureDatabaseKeys(keyDir);
+  const token = databaseToken(keyDir);
+  start(t, 'sqld', ['--no-welcome', '--http-listen-addr', `127.0.0.1:${port}`, '-d', join(directory, 'sqld'), '--auth-jwt-key-file', publicKey], {});
+  const query = (authorization) => fetch(`${url}/v2/pipeline`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(authorization ? { Authorization: `Bearer ${authorization}` } : {}) },
+    body: JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'SELECT 1' } }, { type: 'close' }] }),
+  });
+  await waitFor(async () => (await query(token)).ok, 'DBサーバーが起動しませんでした。');
+  assert.equal((await query()).status, 401);
+  return { url, port, keyDir, token };
+}
+
 async function waitFor(probe, message) {
   for (let attempt = 0; attempt < 150; attempt++) {
     try { if (await probe()) return; } catch { /* まだ起動していない */ }
@@ -60,18 +81,12 @@ test('本体のDBサーバーに保存したタスクとボードは、アプリ
   assert.ok(SQLD, 'sqldがありません。CIでは開発環境（nix develop）にsqldを入れてください。');
   const directory = mkdtempSync(join(tmpdir(), 'inui-sqld-app-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
-  const dbPort = await freePort();
+  const { url: db, port: dbPort, keyDir } = await startDatabase(t, directory);
   const appPort = await freePort();
-  const db = `http://127.0.0.1:${dbPort}`;
   const origin = `http://127.0.0.1:${appPort}`;
-  start(t, 'sqld', ['--no-welcome', '--http-listen-addr', `127.0.0.1:${dbPort}`, '-d', join(directory, 'data')], {});
-  await waitFor(async () => (await fetch(`${db}/v2/pipeline`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'SELECT 1' } }, { type: 'close' }] }),
-  })).ok, 'DBサーバーが起動しませんでした。');
   const startApp = async () => {
     const app = start(t, process.execPath, ['dist/server.js'], {
-      NODE_ENV: 'production', INUI_POC_PORT: String(appPort), INUI_DB_URL: db, LOG_LEVEL: 'warn',
+      NODE_ENV: 'production', INUI_POC_PORT: String(appPort), INUI_DB_URL: db, INUI_DB_KEY_DIR: keyDir, LOG_LEVEL: 'warn',
     });
     await waitFor(async () => (await fetch(`${origin}/api/health`)).ok, 'アプリが起動しませんでした。\n' + app.output());
     return app;
@@ -112,15 +127,9 @@ test('DBサーバーへ切り替える前のファイルのタスクとボード
   const board = await new BoardStore(local).create('ファイルにあったボード');
   await new BoardStore(local).update(board.id, { scene: { elements: [{ id: 'e1', type: 'ellipse' }], files: {}, appState: {} } });
   await local.close();
-  const dbPort = await freePort();
-  const url = `http://127.0.0.1:${dbPort}`;
-  start(t, 'sqld', ['--no-welcome', '--http-listen-addr', `127.0.0.1:${dbPort}`, '-d', join(directory, 'sqld')], {});
-  await waitFor(async () => (await fetch(`${url}/v2/pipeline`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'SELECT 1' } }, { type: 'close' }] }),
-  })).ok, 'DBサーバーが起動しませんでした。');
-  assert.deepEqual(await restoreBackup(file, { url }), { local_tasks: 1, whiteboards: 1 });
-  const { db: server } = await openAppDatabase({ url });
+  const { url, token } = await startDatabase(t, directory);
+  assert.deepEqual(await restoreBackup(file, { url, authToken: token }), { local_tasks: 1, whiteboards: 1 });
+  const { db: server } = await openAppDatabase({ url, authToken: token });
   t.after(() => server.close());
   const tasks = await new TaskStore(server).list();
   assert.deepEqual(tasks.map((item) => [item.id, item.title, item.status]), [[task.id, 'ファイルにあったタスク', 'doing']]);

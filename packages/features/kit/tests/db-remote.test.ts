@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn, spawnSync } from 'node:child_process';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { generateKeyPairSync, sign } from 'node:crypto';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,12 +25,29 @@ async function freePort(): Promise<number> {
   return address.port;
 }
 
-/** テストごとに空のsqldを起動し、接続を返す。テストの終わりに止めて、データも消す。 */
+/** Ed25519の鍵で署名したトークン（EdDSAのJWT）。sqldは公開鍵で検証する（アプリと同じ形。src/db-auth.ts）。 */
+function signedToken(privateKey: ReturnType<typeof generateKeyPairSync>['privateKey']): string {
+  const part = (value: unknown) => Buffer.from(JSON.stringify(value)).toString('base64url');
+  const unsigned = `${part({ alg: 'EdDSA', typ: 'JWT' })}.${part({ iat: Math.floor(Date.now() / 1000) })}`;
+  return `${unsigned}.${sign(null, Buffer.from(unsigned), privateKey).toString('base64url')}`;
+}
+
+/**
+ * テストごとに空のsqldを、認証を求める形（公開鍵でトークンを検証する）で起動し、トークンを付けた接続を返す。
+ * テストの終わりに止めて、データも消す。
+ */
 async function remoteDatabase(t: TestContext): Promise<Database> {
+  return (await remoteServer(t)).db;
+}
+
+async function remoteServer(t: TestContext): Promise<{ db: Database; url: string }> {
   assert.ok(SQLD, 'sqldがありません。CIでは開発環境（nix develop）にsqldを入れてください。');
   const directory = mkdtempSync(join(tmpdir(), 'inui-sqld-'));
+  const { privateKey, publicKey } = generateKeyPairSync('ed25519');
+  writeFileSync(join(directory, 'public.pem'), publicKey.export({ type: 'spki', format: 'pem' }));
   const port = await freePort();
-  const child = spawn('sqld', ['--no-welcome', '--http-listen-addr', `127.0.0.1:${port}`, '-d', join(directory, 'data')], {
+  const child = spawn('sqld', ['--no-welcome', '--http-listen-addr', `127.0.0.1:${port}`, '-d', join(directory, 'data'),
+    '--auth-jwt-key-file', join(directory, 'public.pem')], {
     stdio: 'ignore',
   });
   const exited = new Promise<void>((resolve) => child.once('exit', () => resolve()));
@@ -39,13 +57,13 @@ async function remoteDatabase(t: TestContext): Promise<Database> {
     rmSync(directory, { recursive: true, force: true });
   });
   const url = `http://127.0.0.1:${port}`;
-  const db = openRemoteDatabase(url);
+  const db = openRemoteDatabase(url, { authToken: signedToken(privateKey) });
   t.after(() => db.close());
   // 起動を待つ（応答するまで、短い間隔で問い合わせる）。
   for (let attempt = 0; ; attempt++) {
     try {
       await db.query('SELECT 1');
-      return db;
+      return { db, url };
     } catch (error) {
       if (attempt > 100) throw error;
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -146,4 +164,17 @@ test('サーバーでも、64ビットの整数とBLOBを読み、範囲内の�
   const [row] = await db.query('SELECT 1 AS __proto__');
   assert.equal(Object.getPrototypeOf(row), null);
   assert.equal(row?.__proto__, 1);
+});
+
+test('サーバーは、トークンのない接続や別の鍵で署名したトークンの接続を拒否する', { skip }, async (t) => {
+  const { db, url } = await remoteServer(t);
+  await db.run('CREATE TABLE notes (id TEXT PRIMARY KEY) STRICT');
+  const anonymous = openRemoteDatabase(url);
+  const other = openRemoteDatabase(url, { authToken: signedToken(generateKeyPairSync('ed25519').privateKey) });
+  t.after(async () => { await anonymous.close(); await other.close(); });
+  for (const intruder of [anonymous, other]) {
+    await assert.rejects(intruder.run("INSERT INTO notes VALUES ('x')"), /401/);
+    await assert.rejects(intruder.query('SELECT id FROM notes'), /401/);
+  }
+  assert.deepEqual(await db.query('SELECT id FROM notes'), []);
 });

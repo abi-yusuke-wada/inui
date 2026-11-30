@@ -14,6 +14,8 @@ INUI_SHARED_POC := $(INUI_SHARED_ROOT)/.local-poc
 # 普段使いのデータを保存するlibSQLのサーバー（sqld、ADR-0013）。本体のチェックアウトだけがサーバーを使い、
 # worktreeはそのチェックアウトのSQLiteファイルを使う（INUI_DB_URLを設定した場合だけ、起動済みのサーバーに接続する）。
 INUI_DB_PORT := 8767
+# サーバーは認証を求める（別のサイトのページからSQLを受け付けないため）。鍵は本体の .local-poc/sqld-auth に置く（db-auth.ts）。
+INUI_DB_KEY_DIR := $(INUI_SHARED_POC)/sqld-auth
 ifeq ($(INUI_SHARED_ROOT),$(CURDIR))
 INUI_DB_URL ?= http://127.0.0.1:$(INUI_DB_PORT)
 INUI_DB_DIR := $(INUI_SHARED_POC)/sqld
@@ -103,28 +105,29 @@ app-web-diagnose: ## HTML・JS・CSSの受信完了とビルドとの一致を�
 	@node scripts/poc-probe.mjs --web-diagnose > .local-poc/web-check.json
 
 app-dev: app-build ## アプリと実NLI（本体ではDBサーバーも）をまとめて起動する
-	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_DIR="$(INUI_DB_DIR)" node scripts/poc-local.mjs --dev
+	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_DIR="$(INUI_DB_DIR)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node scripts/poc-local.mjs --dev
 
 app-smoke: app-build ## アプリと実NLI（本体ではDBサーバーも）を起動して20入力を検証する
-	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_DIR="$(INUI_DB_DIR)" node scripts/poc-local.mjs --smoke
+	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_DIR="$(INUI_DB_DIR)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node scripts/poc-local.mjs --smoke
 
 app-run: app-build ## アプリだけを127.0.0.1:8766で起動する（実NLIと、本体ではDBサーバーも別途起動）
-	INUI_DB_URL="$(INUI_DB_URL)" node dist/server.js
+	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node dist/server.js
 
 app-reset: ## 自分のタスクとボードを空に戻す（本体ではDBサーバーの起動中に実行する）
-	INUI_DB_URL="$(INUI_DB_URL)" node src/reset.ts
+	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node src/reset.ts
 
 db-serve: ## 普段使いのデータを保存するDBサーバー（sqld）を127.0.0.1:8767で起動する（本体のチェックアウトだけ）
 	@test -n "$(INUI_DB_DIR)" || { echo "DBサーバーは本体のチェックアウトで起動してください。"; exit 1; }
 	@mkdir -p -m 700 "$(INUI_DB_DIR)"
-	sqld --no-welcome --http-listen-addr 127.0.0.1:$(INUI_DB_PORT) -d "$(INUI_DB_DIR)"
+	@node src/db-auth.ts "$(INUI_DB_KEY_DIR)"
+	sqld --no-welcome --http-listen-addr 127.0.0.1:$(INUI_DB_PORT) -d "$(INUI_DB_DIR)" --auth-jwt-key-file "$(INUI_DB_KEY_DIR)/public.pem"
 
 db-backup: ## 自分のタスクとボードを .local-poc/backups/ へ書き出す（本体ではDBサーバーの起動中に実行する）
-	@INUI_DB_URL="$(INUI_DB_URL)" node src/db-backup.ts --backup
+	@INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node src/db-backup.ts --backup
 
 db-restore: ## FILEに指定したバックアップで、自分のタスクとボードを置き換える（例: make db-restore FILE=.local-poc/backups/…）
 	@test -n "$(FILE)" || { echo "make db-restore FILE=<バックアップのファイル> の形で指定してください。"; exit 1; }
-	@INUI_DB_URL="$(INUI_DB_URL)" node src/db-backup.ts --restore "$(FILE)"
+	@INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node src/db-backup.ts --restore "$(FILE)"
 
 .PHONY: app-redaction-preview-build app-redaction-preview
 

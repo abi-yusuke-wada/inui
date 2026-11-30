@@ -2,6 +2,7 @@ import { migrate, openLocalDatabase, openRemoteDatabase } from '@inui/feature-ki
 import type { Database, Migration, Statement } from '@inui/feature-kit/db';
 import { taskMigrations } from '@inui/feature-tasks/store';
 import { boardMigrations } from '@inui/feature-whiteboard/store';
+import { databaseToken } from './db-auth.ts';
 import { dbUrl, DEFAULT_DB_PATH } from './local-config.ts';
 
 /**
@@ -16,19 +17,26 @@ export const MIGRATIONS: readonly Migration[] = [...taskMigrations, ...boardMigr
  */
 export const DATA_TABLES = ['local_tasks', 'whiteboards'] as const;
 
-/** 接続先。ローカルのSQLiteファイルか、libSQLのサーバー（ADR-0013）。 */
-export type DatabaseTarget = { path: string } | { url: string };
+/** 接続先。ローカルのSQLiteファイルか、libSQLのサーバー（ADR-0013。認証のトークンを付ける）。 */
+export type DatabaseTarget = { path: string } | { url: string; authToken?: string };
 
-/** INUI_DB_URLがあればlibSQLのサーバーへ、なければこのチェックアウトのSQLiteファイルへ接続する。 */
+/**
+ * INUI_DB_URLがあればlibSQLのサーバーへ、なければこのチェックアウトのSQLiteファイルへ接続する。
+ * サーバーへは、INUI_DB_KEY_DIRの秘密鍵で作ったトークンを付ける（DBサーバーは認証を求める。db-auth.ts）。
+ */
 export function configuredDatabase(env: Readonly<Record<string, string | undefined>> = process.env): DatabaseTarget {
   const url = dbUrl(env);
-  return url ? { url } : { path: DEFAULT_DB_PATH };
+  if (!url) return { path: DEFAULT_DB_PATH };
+  const keys = env.INUI_DB_KEY_DIR;
+  return keys ? { url, authToken: databaseToken(keys) } : { url };
 }
 
 /** 接続し、未適用のマイグレーションを適用する。適用したidもあわせて返す。文字列はSQLiteファイルのパス。 */
 export async function openAppDatabase(target: string | DatabaseTarget): Promise<{ db: Database; applied: string[] }> {
   const resolved = typeof target === 'string' ? { path: target } : target;
-  const db = 'url' in resolved ? openRemoteDatabase(resolved.url) : openLocalDatabase(resolved.path);
+  const db = 'url' in resolved
+    ? openRemoteDatabase(resolved.url, resolved.authToken ? { authToken: resolved.authToken } : {})
+    : openLocalDatabase(resolved.path);
   try {
     return { db, applied: await migrate(db, MIGRATIONS) };
   } catch (error) {

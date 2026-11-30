@@ -166,9 +166,10 @@ function serverRows(result: ResultSet): Row[] {
  * libSQLのサーバー（ローカルのsqld。将来はTurso Cloud）にHTTPで接続する（ADR-0013）。
  * 整数は64ビットのまま受け取り、ローカルの実装と同じく安全な範囲のものだけnumberにする。
  * 1回に1文だけという約束はサーバーが確かめ（複数の文は失敗する）、batchは1つのトランザクション（BEGIN IMMEDIATE相当）で送る。
+ * サーバーが認証を求める場合は、トークン（JWT）を渡す（ローカルのsqldも、Turso Cloudも同じ形）。
  */
-export function openRemoteDatabase(url: string): Database {
-  const client = createClient({ url, intMode: 'bigint' });
+export function openRemoteDatabase(url: string, { authToken }: { authToken?: string } = {}): Database {
+  const client = createClient({ url, intMode: 'bigint', ...(authToken ? { authToken } : {}) });
   return {
     async query(sql, args = []) {
       checkNotTransactionControl(sql);
