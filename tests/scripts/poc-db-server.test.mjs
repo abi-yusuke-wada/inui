@@ -90,3 +90,36 @@ test('本体のDBサーバーに保存したタスクとボードは、アプリ
   assert.deepEqual(boards.boards.map((board) => board.name), ['永続化の確認']);
   await app.stop();
 });
+
+test('DBサーバーへ切り替える前のファイルのタスクとボードを、db-restoreの処理で実際のDBサーバーへ写せる', { skip }, async (t) => {
+  assert.ok(SQLD, 'sqldがありません。CIでは開発環境（nix develop）にsqldを入れてください。');
+  const { openAppDatabase } = await import('../../src/db.ts');
+  const { restoreBackup } = await import('../../src/db-backup.ts');
+  const { TaskStore } = await import('../../packages/features/tasks/src/store.ts');
+  const { BoardStore } = await import('../../packages/features/whiteboard/src/store.ts');
+  const directory = mkdtempSync(join(tmpdir(), 'inui-sqld-restore-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  // 切り替える前の .local-poc/app.sqlite にあたるファイル。
+  const file = join(directory, 'app.sqlite');
+  const { db: local } = await openAppDatabase(file);
+  const task = await new TaskStore(local).add('ファイルにあったタスク');
+  await new TaskStore(local).setStatus(task.id, 'doing');
+  const board = await new BoardStore(local).create('ファイルにあったボード');
+  await new BoardStore(local).update(board.id, { scene: { elements: [{ id: 'e1', type: 'ellipse' }], files: {}, appState: {} } });
+  await local.close();
+  const dbPort = await freePort();
+  const url = `http://127.0.0.1:${dbPort}`;
+  start(t, 'sqld', ['--no-welcome', '--http-listen-addr', `127.0.0.1:${dbPort}`, '-d', join(directory, 'sqld')], {});
+  await waitFor(async () => (await fetch(`${url}/v2/pipeline`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'SELECT 1' } }, { type: 'close' }] }),
+  })).ok, 'DBサーバーが起動しませんでした。');
+  assert.deepEqual(await restoreBackup(file, { url }), { local_tasks: 1, whiteboards: 1 });
+  const { db: server } = await openAppDatabase({ url });
+  t.after(() => server.close());
+  const tasks = await new TaskStore(server).list();
+  assert.deepEqual(tasks.map((item) => [item.id, item.title, item.status]), [[task.id, 'ファイルにあったタスク', 'doing']]);
+  const saved = await new BoardStore(server).get(board.id);
+  assert.equal(saved?.name, 'ファイルにあったボード');
+  assert.deepEqual(saved?.scene.elements, [{ id: 'e1', type: 'ellipse' }]);
+});
