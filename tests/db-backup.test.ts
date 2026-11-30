@@ -143,3 +143,26 @@ test('ないファイルやDBでないファイルからは戻さず、接続先
   await assert.rejects(restoreBackup(notDatabase, { path: target }));
   assert.deepEqual(await snapshot(target), before);
 });
+
+test('業務データの表がないファイル（空のファイルや別のSQLiteのDB）からは戻さず、正規の0件のバックアップは受け付ける', async (t) => {
+  const directory = temporaryDirectory(t);
+  const target = join(directory, 'app.sqlite');
+  await filledDatabase(target);
+  const before = await snapshot(target);
+  // 0バイトのファイルは、SQLiteでは空のDBとして開ける。マイグレーションで表を補うと、接続先を空にしてしまう。
+  const empty = join(directory, 'empty.sqlite');
+  writeFileSync(empty, '');
+  await assert.rejects(restoreBackup(empty, { path: target }), /タスクとボードの表がありません/);
+  assert.equal(readFileSync(empty).length, 0);
+  const other = join(directory, 'other.sqlite');
+  const db = new DatabaseSync(other);
+  db.exec('CREATE TABLE notes (body TEXT)');
+  db.close();
+  await assert.rejects(restoreBackup(other, { path: target }), /タスクとボードの表がありません/);
+  assert.deepEqual(await snapshot(target), before);
+  // 表はあるが行のないバックアップは正規のもので、接続先を空にする。
+  const blank = join(directory, 'blank.sqlite');
+  await (await openAppDatabase(blank)).db.close();
+  assert.deepEqual(await restoreBackup(blank, { path: target }), { local_tasks: 0, whiteboards: 0 });
+  assert.deepEqual(await snapshot(target), { tasks: [], boards: [] });
+});

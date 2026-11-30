@@ -4,7 +4,8 @@ import { link, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { configuredDatabase, copyData, openAppDatabase } from './db.ts';
+import { openLocalDatabase } from '@inui/feature-kit/db';
+import { configuredDatabase, copyData, DATA_TABLES, openAppDatabase } from './db.ts';
 import type { DatabaseTarget } from './db.ts';
 
 /** バックアップの置き場所（Gitの管理対象外）。 */
@@ -50,10 +51,26 @@ export async function writeBackup(target: DatabaseTarget, directory = BACKUP_DIR
   }
 }
 
+const NOT_BACKUP = '指定したバックアップのファイルに、タスクとボードの表がありません。正しいファイルか確認してください。';
+
+/**
+ * 業務データの表（DATA_TABLES）が1つもないファイルは、バックアップとして扱わない。0バイトのファイルや別のSQLiteのDBも
+ * SQLiteでは開けるため、マイグレーションで表を補ってから写すと、接続先を空にしてしまう。
+ * 表が一部だけの以前の版のファイルは受け付ける（ない表は、マイグレーションで空の表になる）。
+ */
+async function checkDataTables(path: string) {
+  const db = openLocalDatabase(path);
+  try {
+    const tables = await db.query(
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${DATA_TABLES.map(() => '?').join(', ')})`, [...DATA_TABLES]);
+    if (tables.length === 0) throw new Error(NOT_BACKUP);
+  } finally { await db.close(); }
+}
+
 /**
  * バックアップのファイルの業務データで、接続先の業務データを置き換える。バックアップのファイルは変更しない。
  * 古い形のファイル（看板の列がない以前の版の app.sqlite 等）も今の表の形にそろえてから写すため、
- * 所有者だけが開ける一時ディレクトリへ複製し、複製にマイグレーションを適用してから読む。
+ * 所有者だけが開ける一時ディレクトリへ複製し、業務データの表があることを確かめてから、複製にマイグレーションを適用して読む。
  */
 export async function restoreBackup(file: string, target: DatabaseTarget) {
   if (!existsSync(file) || !statSync(file).isFile()) throw new Error('指定したバックアップのファイルが見つかりません。');
@@ -61,6 +78,7 @@ export async function restoreBackup(file: string, target: DatabaseTarget) {
   try {
     const copy = join(directory, 'backup.sqlite');
     copyFileSync(file, copy);
+    await checkDataTables(copy);
     const { db: backup } = await openAppDatabase(copy);
     try {
       const { db } = await openAppDatabase(target);
