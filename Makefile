@@ -2,7 +2,7 @@
 # devShell（direnvまたは `nix develop`）に入った状態で実行する。
 
 .DEFAULT_GOAL := help
-.PHONY: app-setup app-setup-offline app-lock app-lock-update app-build app-check app-ui-check app-replay-check app-model-check app-probe app-diagnose app-web-diagnose app-dev app-smoke core-check app-run app-reset lint lint-workflows ci
+.PHONY: app-setup app-setup-offline app-lock app-lock-update app-build app-check app-ui-check app-replay-check app-model-check app-probe app-diagnose app-web-diagnose app-dev app-smoke core-check app-run app-reset db-serve db-backup db-restore lint lint-workflows ci
 
 # worktreeでも本体のチェックアウトと同じpnpmストア・メタデータキャッシュを使う。
 # node_modulesへはストアからハードリンクで配置されるため、パッケージの実体は1つで済む。
@@ -11,6 +11,15 @@ ifeq ($(INUI_SHARED_ROOT),)
 INUI_SHARED_ROOT := $(CURDIR)
 endif
 INUI_SHARED_POC := $(INUI_SHARED_ROOT)/.local-poc
+# 普段使いのデータを保存するlibSQLのサーバー（sqld、ADR-0013）。本体のチェックアウトだけがサーバーを使い、
+# worktreeはそのチェックアウトのSQLiteファイルを使う（INUI_DB_URLを設定した場合だけ、起動済みのサーバーに接続する）。
+INUI_DB_PORT := 8767
+# サーバーは認証を求める（別のサイトのページからSQLを受け付けないため）。鍵は本体の .local-poc/sqld-auth に置く（db-auth.ts）。
+INUI_DB_KEY_DIR := $(INUI_SHARED_POC)/sqld-auth
+ifeq ($(INUI_SHARED_ROOT),$(CURDIR))
+INUI_DB_URL ?= http://127.0.0.1:$(INUI_DB_PORT)
+INUI_DB_DIR := $(INUI_SHARED_POC)/sqld
+endif
 # 公開npmパッケージだけを取得し、利用者の認証設定は参照しない。
 INUI_PNPM := env -i PATH="$(PATH)" XDG_CONFIG_HOME="$(CURDIR)/.local-poc/config" XDG_CACHE_HOME="$(INUI_SHARED_POC)/cache" XDG_STATE_HOME="$(CURDIR)/.local-poc/state" pnpm --config.userconfig=/dev/null --config.globalconfig=/dev/null --config.store-dir="$(INUI_SHARED_POC)/pnpm-store" --config.verify-deps-before-run=error
 BIOME_FLAGS ?= --error-on-warnings
@@ -46,7 +55,8 @@ core-check: ## 独立コアを外部通信なしで検証する
 app-build: ## 独立コアとローカルPoCをビルドする
 	node_modules/.bin/tsc -p packages/core/tsconfig.build.json
 	@# 機能パッケージ（packages/features）はサーバーへ同梱し、公開npm依存とコアは実行時に読み込む。
-	node_modules/.bin/esbuild src/server.ts --bundle --platform=node --external:hono --external:@hono/node-server --external:@inui/core --format=esm --target=node24 --outfile=dist/server.js
+	@# 同梱するCommonJSの依存（libSQLのクライアントが使うws等）がNode標準のモジュールをrequireできるよう、ESMの出力にrequireを用意する（ADR-0013）。
+	node_modules/.bin/esbuild src/server.ts --bundle --platform=node --external:hono --external:@hono/node-server --external:@inui/core --format=esm --target=node24 '--banner:js=import { createRequire as inuiCreateRequire } from "node:module"; const require = inuiCreateRequire(import.meta.url);' --outfile=dist/server.js
 	@# 業務画面は遅延読み込みのチャンクとして assets/ へ分ける。古いチャンクは残さない。
 	rm -rf dist/public/assets
 	node_modules/.bin/esbuild src/web/main.tsx --bundle --format=esm --target=es2022 --jsx=automatic --minify --define:process.env.NODE_ENV='"production"' --splitting --outdir=dist/public --entry-names=app --chunk-names='assets/[name]-[hash]' --asset-names='assets/[name]-[hash]'
@@ -72,7 +82,7 @@ app-replay-check: ## 保存した20件の実NLI応答と現コアを再照合す
 app-check: app-ui-check app-replay-check ## コア・API・永続化・UIのテストと型・差分を検証する
 	node_modules/.bin/tsc -p packages/core/tsconfig.json
 	node_modules/.bin/tsc -p tsconfig.json
-	node --test --test-isolation=none packages/core/tests/*.test.ts packages/features/*/tests/*.test.ts tests/*.test.ts tests/web/*.test.ts tests/scripts/poc-probe.test.mjs tests/scripts/poc-local.test.mjs tests/scripts/push-guard.test.mjs
+	node --test --test-isolation=none packages/core/tests/*.test.ts packages/features/*/tests/*.test.ts tests/*.test.ts tests/web/*.test.ts tests/scripts/poc-probe.test.mjs tests/scripts/poc-local.test.mjs tests/scripts/poc-db-server.test.mjs tests/scripts/push-guard.test.mjs
 	git diff --check
 
 app-model-check: ## キャッシュ済み実NLIの6候補を20入力で検証する（外部通信なし。worktreeでも本体の.local-jevを使う）
@@ -94,17 +104,30 @@ app-web-diagnose: ## HTML・JS・CSSの受信完了とビルドとの一致を�
 	@mkdir -p -m 700 .local-poc
 	@node scripts/poc-probe.mjs --web-diagnose > .local-poc/web-check.json
 
-app-dev: app-build ## アプリと実NLIをまとめて起動する
-	node scripts/poc-local.mjs --dev
+app-dev: app-build ## アプリと実NLI（本体ではDBサーバーも）をまとめて起動する
+	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_DIR="$(INUI_DB_DIR)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node scripts/poc-local.mjs --dev
 
-app-smoke: app-build ## アプリと実NLIを起動して20入力を検証する
-	node scripts/poc-local.mjs --smoke
+app-smoke: app-build ## アプリと実NLI（本体ではDBサーバーも）を起動して20入力を検証する
+	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_DIR="$(INUI_DB_DIR)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node scripts/poc-local.mjs --smoke
 
-app-run: app-build ## アプリだけを127.0.0.1:8766で起動する（実NLIは別途起動）
-	node dist/server.js
+app-run: app-build ## アプリだけを127.0.0.1:8766で起動する（実NLIと、本体ではDBサーバーも別途起動）
+	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node dist/server.js
 
-app-reset: ## ローカルPoCの検証データ（自分のタスク）を空に戻す
-	node src/reset.ts
+app-reset: ## 自分のタスクとボードを空に戻す（本体ではDBサーバーの起動中に実行する）
+	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node src/reset.ts
+
+db-serve: ## 普段使いのデータを保存するDBサーバー（sqld）を127.0.0.1:8767で起動する（本体のチェックアウトだけ）
+	@test -n "$(INUI_DB_DIR)" || { echo "DBサーバーは本体のチェックアウトで起動してください。"; exit 1; }
+	@mkdir -p -m 700 "$(INUI_DB_DIR)"
+	@node src/db-auth.ts "$(INUI_DB_KEY_DIR)"
+	sqld --no-welcome --http-listen-addr 127.0.0.1:$(INUI_DB_PORT) -d "$(INUI_DB_DIR)" --auth-jwt-key-file "$(INUI_DB_KEY_DIR)/public.pem"
+
+db-backup: ## 自分のタスクとボードを .local-poc/backups/ へ書き出す（本体ではDBサーバーの起動中に実行する）
+	@INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node src/db-backup.ts --backup
+
+db-restore: ## FILEに指定したバックアップで、自分のタスクとボードを置き換える（例: make db-restore FILE=.local-poc/backups/…）
+	@test -n "$(FILE)" || { echo "make db-restore FILE=<バックアップのファイル> の形で指定してください。"; exit 1; }
+	@INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node src/db-backup.ts --restore "$(FILE)"
 
 .PHONY: app-redaction-preview-build app-redaction-preview
 

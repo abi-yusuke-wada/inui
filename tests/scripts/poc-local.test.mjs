@@ -1,10 +1,16 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { runLocal, serviceEnv, checkService, localJevDir, warmUpLocalJev } from '../../scripts/poc-local.mjs';
+import { runLocal, serviceEnv, checkService, checkDatabase, databaseArgs, dbOptions, localJevDir, warmUpLocalJev } from '../../scripts/poc-local.mjs';
 import { buildLocalRequest } from '../../packages/core/src/index.ts';
+import { databaseId, DEFAULT_DB_PATH } from '../../src/local-config.ts';
 const BUILD = 'a'.repeat(64);
+// このチェックアウトのDBファイルに接続したアプリが返す識別子。
+const FILE_DB = databaseId({ path: DEFAULT_DB_PATH });
 
 const PRIVATE_DETAIL = 'test-only-private-failure';
 
@@ -248,7 +254,7 @@ test('health確認はappと固定NLIを識別し、接続拒否だけを未起�
     urls.push(url);
     assert.equal(init.redirect, 'error');
     assert.ok(init.signal instanceof AbortSignal);
-    return Response.json(url.includes(':8766/') ? { app: 'inui-local-poc', build: BUILD }
+    return Response.json(url.includes(':8766/') ? { app: 'inui-local-poc', build: BUILD, db: FILE_DB }
       : { ok: true, default_model: 'nli-deberta-large' });
   };
   assert.equal(await checkService('app', healthy, 8766, BUILD), true);
@@ -287,6 +293,21 @@ test('別のブランチやworktreeでビルドしたアプリは再利用せず
   await assert.rejects(checkService('app', async () => Response.json({ other: [] }), 8766, BUILD), /別の設定・サービス/);
 });
 
+test('同じビルドでも、別のDBに接続したアプリは再利用せず、同じDBなら再利用する', async () => {
+  const serverDb = databaseId({ url: 'http://127.0.0.1:8767' });
+  const answer = (db) => async () => Response.json({ app: 'inui-local-poc', build: BUILD, ...(db ? { db } : {}) });
+  // DBサーバーを指定したのに、ファイルに接続したアプリ（またはDBの識別子を返さない以前のビルド）が動いている。
+  for (const db of [FILE_DB, undefined]) {
+    await assert.rejects(checkService('app', answer(db), 8766, BUILD, { url: 'http://127.0.0.1:8767' }), /別のDBに接続したアプリ/);
+  }
+  // ファイルを使うのに、DBサーバーに接続したアプリが動いている。
+  await assert.rejects(checkService('app', answer(serverDb), 8766, BUILD), /別のDBに接続したアプリ/);
+  assert.equal(await checkService('app', answer(serverDb), 8766, BUILD, { url: 'http://127.0.0.1:8767' }), true);
+  assert.equal(await checkService('app', answer(FILE_DB), 8766, BUILD), true);
+  // 識別子は接続先の値を含まない。
+  assert.match(serverDb, /^[0-9a-f]{64}$/);
+});
+
 test('選択した18766を起動確認・子への設定・smoke・案内URLで共有し、NLIは8765に保つ', async () => {
   const checked = [];
   const launched = [];
@@ -311,7 +332,7 @@ test('選択した18766を起動確認・子への設定・smoke・案内URLで�
   const urls = [];
   const fetchImpl = async (url) => {
     urls.push(url);
-    return Response.json(url.includes(':18766/') ? { app: 'inui-local-poc', build: BUILD } : { ok: true, default_model: 'nli-deberta-large' });
+    return Response.json(url.includes(':18766/') ? { app: 'inui-local-poc', build: BUILD, db: FILE_DB } : { ok: true, default_model: 'nli-deberta-large' });
   };
   assert.equal(await checkService('app', fetchImpl, 18766, BUILD), true);
   assert.equal(await checkService('local-jev', fetchImpl, 18766), true);
@@ -367,4 +388,101 @@ test('停止処理中に2回目のシグナルが届いても、リスナーを�
   assert.deepEqual(h.stopped, ['local-jev', 'app']);
   assert.deepEqual(duringStop, [1, 1]);
   for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) assert.equal(process.listenerCount(name), baseline[name]);
+});
+
+test('DBサーバーは、本体のチェックアウト（置き場所あり）では鍵を用意して最初に起動し、アプリにだけ接続先と鍵の場所を渡す', async (t) => {
+  const keyDir = join(mkdtempSync(join(tmpdir(), 'inui-poc-keys-')), 'sqld-auth');
+  t.after(() => rmSync(join(keyDir, '..'), { recursive: true, force: true }));
+  const database = { url: 'http://127.0.0.1:8767', dir: '/test-only/.local-poc/sqld', keyDir };
+  const checked = [];
+  const h = harness({
+    db: database,
+    check: async (service, _fetch, _port, _build, target) => {
+      checked.push([service, target]);
+      return h.launched.includes(service);
+    },
+    launch: (service, _port, db) => {
+      h.launched.push(service);
+      if (service === 'db') assert.deepEqual(db, database);
+      return { exited: new Promise(() => {}), stop: async () => { h.stopped.push(service); } };
+    },
+    sleep: async () => {},
+  });
+  assert.equal(await runLocal('smoke', h.options), 0);
+  assert.deepEqual(h.launched, ['db', 'local-jev', 'app']);
+  // 起動確認には、用意した鍵で作ったトークンを使う。
+  assert.equal(checked[0][0], 'db');
+  assert.equal(checked[0][1].url, 'http://127.0.0.1:8767');
+  assert.match(checked[0][1].token, /^[\w-]+\.[\w-]+\.[\w-]+$/);
+  assert.ok(existsSync(join(keyDir, 'private.pem')) && existsSync(join(keyDir, 'public.pem')));
+  // 自分が起動したサーバーは、検証の後に止める（DBのデータはsqldのディレクトリに残る）。
+  assert.deepEqual(h.stopped.sort(), ['app', 'db', 'local-jev']);
+  const appEnv = serviceEnv({ PATH: '/test-only/bin' }, undefined, { dbUrl: 'http://127.0.0.1:8767', dbKeyDir: keyDir });
+  assert.equal(appEnv.INUI_DB_URL, 'http://127.0.0.1:8767');
+  assert.equal(appEnv.INUI_DB_KEY_DIR, keyDir);
+  assert.equal(Object.hasOwn(serviceEnv({ PATH: '/test-only/bin', INUI_DB_URL: 'http://127.0.0.1:8767', INUI_DB_KEY_DIR: keyDir }), 'INUI_DB_KEY_DIR'), false);
+  assert.deepEqual(databaseArgs('http://127.0.0.1:8767', '/test-only/sqld', '/test-only/sqld-auth/public.pem'),
+    ['--no-welcome', '--http-listen-addr', '127.0.0.1:8767', '-d', '/test-only/sqld', '--auth-jwt-key-file', '/test-only/sqld-auth/public.pem']);
+});
+
+test('worktreeでは、DBサーバーの接続先がなければ確かめず、接続先だけがあれば起動せず、未起動なら案内して止まる', async () => {
+  const none = harness();
+  assert.equal(await runLocal('smoke', { ...none.options, db: {} }), 0);
+  assert.deepEqual(none.launched, []);
+  const checked = [];
+  const optIn = harness({
+    db: { url: 'http://127.0.0.1:8767' },
+    check: async (service) => { checked.push(service); return service !== 'db'; },
+  });
+  assert.equal(await runLocal('smoke', optIn.options), 1);
+  assert.deepEqual(checked, ['db']);
+  assert.deepEqual(optIn.launched, []);
+  assert.ok(optIn.logs.some((line) => line.includes('DBサーバーが起動していません')));
+});
+
+test('DBサーバーの設定は、接続先と絶対パスの置き場所・鍵の置き場所の組み合わせだけを受け付ける', () => {
+  const none = { url: undefined, dir: undefined, keyDir: undefined };
+  assert.deepEqual(dbOptions({}), none);
+  assert.deepEqual(dbOptions({ INUI_DB_URL: '', INUI_DB_DIR: '', INUI_DB_KEY_DIR: '' }), none);
+  assert.deepEqual(dbOptions({ INUI_DB_URL: 'http://127.0.0.1:8767', INUI_DB_DIR: '/root/inui/.local-poc/sqld', INUI_DB_KEY_DIR: '/root/inui/.local-poc/sqld-auth' }),
+    { url: 'http://127.0.0.1:8767', dir: '/root/inui/.local-poc/sqld', keyDir: '/root/inui/.local-poc/sqld-auth' });
+  // worktreeでは置き場所を渡さず、鍵の置き場所（本体のもの）だけを渡す。
+  assert.deepEqual(dbOptions({ INUI_DB_URL: 'http://127.0.0.1:8767', INUI_DB_KEY_DIR: '/root/inui/.local-poc/sqld-auth' }),
+    { url: 'http://127.0.0.1:8767', dir: undefined, keyDir: '/root/inui/.local-poc/sqld-auth' });
+  for (const env of [
+    { INUI_DB_DIR: '/root/inui/.local-poc/sqld', INUI_DB_KEY_DIR: '/root/inui/.local-poc/sqld-auth' },
+    { INUI_DB_URL: 'http://127.0.0.1:8767', INUI_DB_DIR: 'relative/sqld', INUI_DB_KEY_DIR: '/root/inui/.local-poc/sqld-auth' },
+    { INUI_DB_URL: 'http://127.0.0.1:8767', INUI_DB_DIR: '/root/inui/.local-poc/sqld' },
+    { INUI_DB_URL: 'http://127.0.0.1:8767', INUI_DB_KEY_DIR: 'relative/sqld-auth' },
+  ]) {
+    assert.throws(() => dbOptions(env), /INUI_DB_URL・INUI_DB_DIR・INUI_DB_KEY_DIR/, JSON.stringify(env));
+  }
+  assert.throws(() => dbOptions({ INUI_DB_URL: 'http://example.com:8767' }), /INUI_DB_URLには/);
+});
+
+test('DBサーバーの確認は、トークンのない問い合わせを拒否し、トークンのある問い合わせに応えるときだけ起動済みとする', async () => {
+  const URL = 'http://127.0.0.1:8767';
+  const OK = { baton: null, results: [{ type: 'ok', response: { type: 'execute' } }, { type: 'ok' }] };
+  /** 認証を求めるsqldのふり。トークンが一致した問い合わせだけに応える。 */
+  const authenticated = (requests) => async (url, init) => {
+    requests.push([url, init.method, init.headers.Authorization, JSON.parse(init.body)]);
+    return init.headers.Authorization === 'Bearer test-only-token' ? Response.json(OK) : new Response('', { status: 401 });
+  };
+  const requests = [];
+  assert.equal(await checkDatabase(URL, authenticated(requests), 'test-only-token'), true);
+  assert.deepEqual(requests.map(([url, method, authorization]) => [url, method, authorization]),
+    [[`${URL}/v2/pipeline`, 'POST', undefined], [`${URL}/v2/pipeline`, 'POST', 'Bearer test-only-token']]);
+  assert.equal(requests[1][3].requests[0].stmt.sql, 'SELECT 1');
+  // 認証のないサーバー（以前の版で起動したもの等）は、別のサイトからもSQLを受け付けるため再利用しない。
+  await assert.rejects(checkDatabase(URL, async () => Response.json(OK), 'test-only-token'), /認証のないDBサーバー/);
+  // 別の鍵で起動したサーバーや、鍵がない場合は案内する。
+  await assert.rejects(checkDatabase(URL, authenticated([]), 'other-token'), /認証に失敗しました/);
+  await assert.rejects(checkDatabase(URL, authenticated([])), /鍵（INUI_DB_KEY_DIR）がない/);
+  const refused = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+  assert.equal(await checkDatabase(URL, async () => { throw refused; }, 'test-only-token'), false);
+  await assert.rejects(checkDatabase(URL, async (_url, init) => init.headers.Authorization
+    ? Response.json({ app: 'other' }) : new Response('', { status: 401 }), 'test-only-token'), /別のサービス/);
+  await assert.rejects(checkDatabase(URL, async () => new Response('', { status: 404 }), 'test-only-token'), /HTTP 404/);
+  await assert.rejects(checkDatabase(URL, async () => { throw new Error(PRIVATE_DETAIL); }, 'test-only-token'),
+    (error) => error.message.includes('DBサーバーへの接続を確認できません') && !error.message.includes(PRIVATE_DETAIL));
 });

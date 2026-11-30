@@ -189,7 +189,9 @@ test('upが失敗しても、別のプロセスが先に適用していれば適
 test('トランザクションの開始・確定・取り消しは、文として受け付けない', async (t) => {
   const db = memoryDatabase(t);
   await db.run('CREATE TABLE notes (id TEXT PRIMARY KEY) STRICT');
-  for (const sql of ['BEGIN', 'COMMIT', 'end transaction', 'ROLLBACK', 'SAVEPOINT s1', 'RELEASE s1', '-- 確定する\n  COMMIT', '/* c */ COMMIT;']) {
+  // 先頭の空の文（「;」）を付けても、すり抜けない（SQLiteは空の文を読み飛ばして次の文を実行するため）。
+  for (const sql of ['BEGIN', 'COMMIT', 'end transaction', 'ROLLBACK', 'SAVEPOINT s1', 'RELEASE s1', '-- 確定する\n  COMMIT', '/* c */ COMMIT;',
+    '; COMMIT', ';;BEGIN', ' ; /* c */ ; ROLLBACK', ';\n-- c\n;END']) {
     await assert.rejects(db.run(sql), /batchに任せて/, sql);
     await assert.rejects(db.batch([{ sql: "INSERT INTO notes VALUES ('a')" }, { sql }]), /batchに任せて/, sql);
   }

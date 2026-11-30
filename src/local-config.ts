@@ -20,16 +20,48 @@ export async function buildId(distDirectory: URL, coreEntry = new URL(import.met
   return hash.digest('hex');
 }
 
-/** ローカルPoCのデータ（タスク）を保存するSQLiteファイル。Gitの管理対象外。 */
+/**
+ * ローカルPoCのデータ（タスク・ボード）を保存するSQLiteファイル。Gitの管理対象外。
+ * INUI_DB_URLでlibSQLのサーバーを指定した場合は使わない（ADR-0013）。
+ */
 export const DEFAULT_DB_PATH = fileURLToPath(new URL('../.local-poc/app.sqlite', import.meta.url));
 export const DEFAULT_APP_PORT = 8766;
 /** 内部推論サーバー（local-jev）が使うため、アプリには割り当てない。 */
 export const RESERVED_NLI_PORT = 8765;
-const PORT_ERROR = 'INUI_POC_PORTは1024〜65535の整数（推論サーバーの8765を除く）で指定してください。';
+/** 普段使いのデータを保存するlibSQLのサーバー（sqld）が使うため、アプリには割り当てない（ADR-0013）。 */
+export const RESERVED_DB_PORT = 8767;
+const PORT_ERROR = 'INUI_POC_PORTは1024〜65535の整数（推論サーバーの8765・DBサーバーの8767を除く）で指定してください。';
+const DB_URL_ERROR = 'INUI_DB_URLには http://127.0.0.1:<ポート> か http://localhost:<ポート> を指定してください。';
 
 function checkedPort(port: number): number {
-  if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === RESERVED_NLI_PORT) throw new Error(PORT_ERROR);
+  if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === RESERVED_NLI_PORT || port === RESERVED_DB_PORT) {
+    throw new Error(PORT_ERROR);
+  }
   return port;
+}
+
+/**
+ * 接続先のDBの識別子。`/api/health`で返し、起動スクリプトが別のDBに接続したアプリを再利用しないよう照合する。
+ * 接続先の値（URL・パス）そのものは応答に含めない。
+ */
+export function databaseId(target: { url: string } | { path: string }): string {
+  return createHash('sha256').update('url' in target ? `url:${target.url}` : `file:${target.path}`).digest('hex');
+}
+
+/**
+ * 接続するlibSQLのサーバー（INUI_DB_URL）。未設定か空ならローカルのSQLiteファイルを使う。
+ * 今はローカルのサーバーだけを想定し、loopbackのhttpでポートを明示したものだけを受け付ける。値はエラーへ含めない。
+ */
+export function dbUrl(env: Readonly<Record<string, string | undefined>> = process.env): string | undefined {
+  const raw = env.INUI_DB_URL;
+  if (raw === undefined || raw === '') return undefined;
+  let url: URL;
+  try { url = new URL(raw); } catch { throw new Error(DB_URL_ERROR); }
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(url.hostname) || url.port === ''
+      || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    throw new Error(DB_URL_ERROR);
+  }
+  return `http://${url.hostname}:${url.port}`;
 }
 
 /** ローカル検証用のポートだけを変更可能にし、入力値をエラーへ含めない。 */

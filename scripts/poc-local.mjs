@@ -1,8 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { execFileSync, spawn } from 'node:child_process';
+import { existsSync, mkdirSync } from 'node:fs';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
+import { isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { APP_NAME, appPort, appOrigin, buildId } from '../src/local-config.ts';
+import { databaseToken, ensureDatabaseKeys, PRIVATE_KEY_FILE } from '../src/db-auth.ts';
+import { APP_NAME, appPort, appOrigin, buildId, databaseId, dbUrl, DEFAULT_DB_PATH } from '../src/local-config.ts';
 import { logLevel } from '../src/logger.ts';
 import { LOCAL_MODEL, buildLocalRequest, parseLocalResponse } from '../packages/core/src/index.ts';
 import { probeHttp } from './poc-probe.mjs';
@@ -24,17 +27,35 @@ export function localJevDir(root = ROOT) {
 }
 const LOCAL_JEV_DIR = localJevDir();
 const SERVICES = ['local-jev', 'app'];
-const LABELS = { 'local-jev': '推論サーバー', app: 'アプリ' };
+const LABELS = { db: 'DBサーバー', 'local-jev': '推論サーバー', app: 'アプリ' };
 class LocalError extends Error {}
 class Stopped extends Error {}
 
-/** 子プロセスには実行環境だけを渡し、認証用の変数は引き継がない（アプリは外部のサービスと連携しない）。 */
-export function serviceEnv(parent = process.env, port) {
+/**
+ * 普段使いのデータを保存するlibSQLのサーバー（ADR-0013）。Makefileが、本体のチェックアウトでは接続先（INUI_DB_URL）と
+ * データの置き場所（INUI_DB_DIR）を渡し、このスクリプトがsqldを起動する。worktreeでは置き場所を渡さないため起動せず、
+ * 利用者がINUI_DB_URLを設定した場合だけ、起動済みのサーバーに接続する。
+ * サーバーは認証を求めるため、鍵の置き場所（INUI_DB_KEY_DIR。本体の .local-poc/sqld-auth）も受け取る（db-auth.ts）。
+ */
+export function dbOptions(env = process.env) {
+  const url = dbUrl(env);
+  const dir = env.INUI_DB_DIR || undefined;
+  const keyDir = env.INUI_DB_KEY_DIR || undefined;
+  if ((dir !== undefined && (!url || !isAbsolute(dir) || keyDir === undefined)) || (keyDir !== undefined && !isAbsolute(keyDir))) {
+    throw new LocalError('DBサーバーの設定（INUI_DB_URL・INUI_DB_DIR・INUI_DB_KEY_DIR）を確認してください。');
+  }
+  return { url, dir, keyDir };
+}
+
+/** 子プロセスには実行環境だけを渡し、認証用の変数は引き継がない（アプリは外部のサービスと連携しない）。DBサーバーの接続先と鍵の置き場所だけは渡す。 */
+export function serviceEnv(parent = process.env, port, { dbUrl: url, dbKeyDir } = {}) {
   const selectedPort = appPort(port === undefined ? parent : { INUI_POC_PORT: String(port) });
   const env = {};
   for (const key of ['PATH', 'LD_LIBRARY_PATH', 'TMPDIR', 'TMP', 'TEMP', 'LANG', 'LC_ALL']) {
     if (typeof parent[key] === 'string') env[key] = parent[key];
   }
+  if (url) env.INUI_DB_URL = url;
+  if (url && dbKeyDir) env.INUI_DB_KEY_DIR = dbKeyDir;
   return {
     ...env, NODE_ENV: 'production', INUI_POC_PORT: String(selectedPort), LOG_LEVEL: logLevel(parent.LOG_LEVEL),
     HF_HOME: `${LOCAL_JEV_DIR}/cache`, LOCAL_JEV_MODELS: `${LOCAL_JEV_DIR}/models`,
@@ -44,12 +65,14 @@ export function serviceEnv(parent = process.env, port) {
 }
 
 const OTHER_BUILD = 'アプリのポートでは、別のビルド（別のブランチやworktree）のアプリが起動しています。そのアプリを停止してから起動し直してください。';
+const OTHER_DATABASE = 'アプリのポートでは、別のDBに接続したアプリが起動しています。そのアプリを停止してから起動し直してください。';
 
 /**
  * 接続拒否だけを未起動とし、別のサービスや権限エラーを上書きしない。
  * アプリは手元のビルドと同じ場合だけ再利用し、別のworktreeで起動したアプリを黙って使わない。
  */
-export async function checkService(service, fetchImpl = globalThis.fetch, port, expectedBuild) {
+export async function checkService(service, fetchImpl = globalThis.fetch, port, expectedBuild, database = {}) {
+  if (service === 'db') return checkDatabase(database.url, fetchImpl, database.token);
   const url = service === 'app' ? `${appOrigin(appPort(port === undefined ? undefined : { INUI_POC_PORT: String(port) }))}/api/health`
     : 'http://127.0.0.1:8765/healthz';
   let response;
@@ -72,6 +95,45 @@ export async function checkService(service, fetchImpl = globalThis.fetch, port, 
     try { local = expectedBuild ?? await buildId(new URL('../dist/', import.meta.url)); }
     catch { throw new LocalError('手元のビルドを確認できません。make app-build を実行してください。'); }
     if (body.build !== local) throw new LocalError(OTHER_BUILD);
+    // 同じビルドでも、別のDB（INUI_DB_URLの違い）に接続したアプリは再利用しない。接続先の値は応答に含まれず、識別子で照合する。
+    if (body.db !== databaseId(database.url ? { url: database.url } : { path: DEFAULT_DB_PATH })) throw new LocalError(OTHER_DATABASE);
+  }
+  return true;
+}
+
+/**
+ * DBサーバーが、libSQLのHTTPの問い合わせ（Hranaのpipeline）に応えるかを確かめる。接続拒否だけを未起動とし、
+ * 別のサービスや権限エラーを上書きしない。問い合わせは読み取りだけ（SELECT 1）で、データは変えない。
+ * トークンのない問い合わせを拒否する（認証を求める）サーバーだけを使う。認証のないサーバー（以前の版で起動したもの等）は、
+ * 別のサイトのページからもSQLを受け付けてしまうため再利用しない。
+ */
+export async function checkDatabase(url, fetchImpl = globalThis.fetch, token) {
+  const query = (authorization) => fetchImpl(`${url}/v2/pipeline`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', ...(authorization ? { Authorization: `Bearer ${authorization}` } : {}) },
+    body: JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'SELECT 1' } }, { type: 'close' }] }),
+    redirect: 'error', signal: AbortSignal.timeout(1500),
+  });
+  let response;
+  try {
+    const anonymous = await query();
+    if (anonymous.ok) throw new LocalError('認証のないDBサーバー（以前の版で起動したもの等）が起動しています。停止してから起動し直してください。');
+    if (anonymous.status !== 401) {
+      throw new LocalError(`DBサーバーのポートの応答はHTTP ${anonymous.status}です。別のサービスが起動していないか確認してください。`);
+    }
+    if (!token) throw new LocalError('DBサーバーの鍵（INUI_DB_KEY_DIR）がないため接続できません。本体のチェックアウトで make app-dev か make db-serve を実行してください。');
+    response = await query(token);
+  } catch (error) {
+    if (error instanceof LocalError) throw error;
+    if (error?.cause?.code === 'ECONNREFUSED') return false;
+    throw new LocalError('DBサーバーへの接続を確認できません。ポートと実行権限を確認してください。');
+  }
+  if (response.status === 401) throw new LocalError('DBサーバーの認証に失敗しました。別の鍵で起動したDBサーバーが動いていないか確認してください。');
+  if (!response.ok) throw new LocalError(`DBサーバーのポートの応答はHTTP ${response.status}です。別のサービスが起動していないか確認してください。`);
+  let body;
+  try { body = await response.json(); }
+  catch { throw new LocalError('DBサーバーの応答を確認できません。'); }
+  if (!Array.isArray(body?.results) || body.results[0]?.type !== 'ok') {
+    throw new LocalError('DBサーバーのポートには別のサービスが起動しています。');
   }
   return true;
 }
@@ -95,13 +157,28 @@ export async function warmUpLocalJev({ fetchImpl = globalThis.fetch, signal } = 
   parseLocalResponse(await response.json());
 }
 
+/** sqldの起動の引数。接続先のURLのポートで、loopbackだけで待ち受け、公開鍵で検証したトークンの要求だけを受け付ける。 */
+export function databaseArgs(url, dir, publicKey) {
+  return ['--no-welcome', '--http-listen-addr', `127.0.0.1:${new URL(url).port}`, '-d', dir, '--auth-jwt-key-file', publicKey];
+}
+
 /** PIDは自分が生成した子だけ保持し、そのプロセス群だけを終了する。 */
-export function launchService(service, port) {
-  const command = service === 'app' ? process.execPath : `${LOCAL_JEV_DIR}/venv/bin/local-jev`;
-  const args = service === 'app' ? [`${ROOT}dist/server.js`]
-    : ['serve', '--model', LOCAL_MODEL, '--host', '127.0.0.1', '--port', '8765'];
+export function launchService(service, port, db = {}) {
+  let command;
+  let args;
+  if (service === 'db') {
+    // 業務データを置くため、所有者だけが開けるディレクトリにする（sqldは中身を作る）。
+    mkdirSync(db.dir, { recursive: true, mode: 0o700 });
+    command = 'sqld';
+    args = databaseArgs(db.url, db.dir, ensureDatabaseKeys(db.keyDir));
+  } else {
+    command = service === 'app' ? process.execPath : `${LOCAL_JEV_DIR}/venv/bin/local-jev`;
+    args = service === 'app' ? [`${ROOT}dist/server.js`]
+      : ['serve', '--model', LOCAL_MODEL, '--host', '127.0.0.1', '--port', '8765'];
+  }
   const grouped = process.platform !== 'win32';
-  const child = spawn(command, args, { cwd: ROOT, env: serviceEnv(process.env, port), stdio: 'inherit', detached: grouped });
+  const env = serviceEnv(process.env, port, service === 'app' ? { dbUrl: db.url, dbKeyDir: db.keyDir } : {});
+  const child = spawn(command, args, { cwd: ROOT, env, stdio: 'inherit', detached: grouped });
   let stopping = false;
   let closed = false;
   let onClose;
@@ -109,7 +186,8 @@ export function launchService(service, port) {
   const exited = new Promise((_, reject) => {
     child.once('error', () => {
       closed = true; onClose();
-      if (!stopping) reject(new LocalError(`${LABELS[service]}を起動できません。依存の導入とモデルの準備を確認してください。`));
+      if (!stopping) reject(new LocalError(service === 'db' ? 'DBサーバー（sqld）を起動できません。開発環境（nix develop）に入り直してください。'
+        : `${LABELS[service]}を起動できません。依存の導入とモデルの準備を確認してください。`));
     });
     child.once('close', () => {
       closed = true; onClose();
@@ -149,9 +227,21 @@ async function saveReport(report) {
 export async function runLocal(mode, {
   check = checkService, launch = launchService, probe = probeHttp, save = saveReport, warm = warmUpLocalJev,
   sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms)),
-  now = Date.now, log = console.error, timeoutMs = 180_000, installSignals = true, port,
+  now = Date.now, log = console.error, timeoutMs = 180_000, installSignals = true, port, db,
 } = {}) {
   if (!['dev', 'smoke'].includes(mode)) { log('使い方: make app-dev または make app-smoke'); return 1; }
+  let database;
+  try { database = db ?? dbOptions(process.env); }
+  catch (error) { log(error instanceof LocalError ? error.message : 'INUI_DB_URLの形式を確認してください。'); return 1; }
+  // DBサーバーの接続先があれば、最初に確かめる。置き場所があるとき（本体のチェックアウト）だけ起動する。
+  const services = database.url ? ['db', ...SERVICES] : SERVICES;
+  // 起動確認に使うトークン。本体では鍵の組がなければ作る（sqldの起動にも使う）。
+  let token;
+  try {
+    if (database.url && database.dir) ensureDatabaseKeys(database.keyDir);
+    if (database.url && database.keyDir && existsSync(join(database.keyDir, PRIVATE_KEY_FILE))) token = databaseToken(database.keyDir);
+  } catch { log('DBサーバーの鍵を用意できません。.local-poc/sqld-auth の権限を確認してください。'); return 1; }
+  const target = { url: database.url, token };
   let selectedPort;
   try { selectedPort = appPort(port === undefined ? undefined : { INUI_POC_PORT: String(port) }); }
   catch { log('INUI_POC_PORTには1024〜65535の整数を指定してください。'); return 1; }
@@ -169,14 +259,17 @@ export async function runLocal(mode, {
   if (installSignals) for (const name of SIGNALS) process.on(name, stopped);
   let code = 0;
   try {
-    for (const service of SERVICES) {
-      if (await race(check(service, globalThis.fetch, selectedPort))) { log(`${LABELS[service]}: 起動済みを利用します。`); continue; }
+    for (const service of services) {
+      if (await race(check(service, globalThis.fetch, selectedPort, undefined, target))) { log(`${LABELS[service]}: 起動済みを利用します。`); continue; }
+      if (service === 'db' && !database.dir) {
+        throw new LocalError('DBサーバーが起動していません。本体のチェックアウトで make app-dev か make db-serve を実行してください。');
+      }
       log(`${LABELS[service]}を起動します。`);
-      owned.push(launch(service, selectedPort));
+      owned.push(launch(service, selectedPort, database));
       launched.add(service);
       const started = now();
       let lastMessage = started;
-      while (!(await race(check(service, globalThis.fetch, selectedPort)))) {
+      while (!(await race(check(service, globalThis.fetch, selectedPort, undefined, target)))) {
         if (now() - started >= timeoutMs) throw new LocalError(`${LABELS[service]}の起動待ちが時間切れになりました。`);
         if (now() - lastMessage >= 5000) { log(`${LABELS[service]}の起動を待っています…`); lastMessage = now(); }
         await race(sleep(500));
