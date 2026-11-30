@@ -1,7 +1,8 @@
-import { migrate, openLocalDatabase } from '@inui/feature-kit/db';
-import type { Database, Migration } from '@inui/feature-kit/db';
+import { migrate, openLocalDatabase, openRemoteDatabase } from '@inui/feature-kit/db';
+import type { Database, Migration, Statement } from '@inui/feature-kit/db';
 import { taskMigrations } from '@inui/feature-tasks/store';
 import { boardMigrations } from '@inui/feature-whiteboard/store';
+import { dbUrl, DEFAULT_DB_PATH } from './local-config.ts';
 
 /**
  * 業務機能の表のマイグレーション。機能の中の順序は保ち、機能の間で表を参照し合わない。
@@ -9,13 +10,54 @@ import { boardMigrations } from '@inui/feature-whiteboard/store';
  */
 export const MIGRATIONS: readonly Migration[] = [...taskMigrations, ...boardMigrations];
 
-/** ローカルのSQLiteを開き、未適用のマイグレーションを適用する。適用したidもあわせて返す。 */
-export async function openAppDatabase(path: string): Promise<{ db: Database; applied: string[] }> {
-  const db = openLocalDatabase(path);
+/**
+ * 業務データの表。バックアップと戻すときに、この表の行だけを写す。
+ * マイグレーションの記録は写さず、写す先で適用する。表を足したときは、ここにも足す。
+ */
+export const DATA_TABLES = ['local_tasks', 'whiteboards'] as const;
+
+/** 接続先。ローカルのSQLiteファイルか、libSQLのサーバー（ADR-0013）。 */
+export type DatabaseTarget = { path: string } | { url: string };
+
+/** INUI_DB_URLがあればlibSQLのサーバーへ、なければこのチェックアウトのSQLiteファイルへ接続する。 */
+export function configuredDatabase(env: Readonly<Record<string, string | undefined>> = process.env): DatabaseTarget {
+  const url = dbUrl(env);
+  return url ? { url } : { path: DEFAULT_DB_PATH };
+}
+
+/** 接続し、未適用のマイグレーションを適用する。適用したidもあわせて返す。文字列はSQLiteファイルのパス。 */
+export async function openAppDatabase(target: string | DatabaseTarget): Promise<{ db: Database; applied: string[] }> {
+  const resolved = typeof target === 'string' ? { path: target } : target;
+  const db = 'url' in resolved ? openRemoteDatabase(resolved.url) : openLocalDatabase(resolved.path);
   try {
     return { db, applied: await migrate(db, MIGRATIONS) };
   } catch (error) {
     await db.close();
     throw error;
   }
+}
+
+/** 列名を識別子として引用する（列名は自分のDBの表から読んだもの）。 */
+const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
+
+/**
+ * 業務データ（DATA_TABLESの行）を、写し先の内容と置き換える。削除と追加は1つのトランザクションで行い、
+ * 途中で失敗したら写し先を元のままにする。表ごとに写した行数を返す。
+ */
+export async function copyData(from: Database, to: Database): Promise<Record<(typeof DATA_TABLES)[number], number>> {
+  const statements: Statement[] = DATA_TABLES.map((table) => ({ sql: `DELETE FROM ${table}` }));
+  const counts = {} as Record<(typeof DATA_TABLES)[number], number>;
+  for (const table of DATA_TABLES) {
+    const rows = await from.query(`SELECT * FROM ${table}`);
+    counts[table] = rows.length;
+    for (const row of rows) {
+      const columns = Object.keys(row);
+      statements.push({
+        sql: `INSERT INTO ${table} (${columns.map(quote).join(', ')}) VALUES (${columns.map(() => '?').join(', ')})`,
+        args: columns.map((column) => row[column] ?? null),
+      });
+    }
+  }
+  await to.batch(statements);
+  return counts;
 }

@@ -24,6 +24,8 @@
             pkgs.actionlint
             pkgs.python312
             pkgs.uv
+            # 普段使いのデータを保存するローカルのlibSQLサーバー（ADR-0013）
+            pkgs.sqld
           ]
           # CLIのサンドボックス実行に必要（Linux・WSLのみ）
           ++ pkgs.lib.optionals pkgs.stdenv.isLinux [

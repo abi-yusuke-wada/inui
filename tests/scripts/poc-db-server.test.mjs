@@ -1,0 +1,92 @@
+import assert from 'node:assert/strict';
+import { spawn, spawnSync } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+
+// ビルドしたサーバー（dist/server.js）を実際に起動して確かめる。同梱した依存（libSQLのクライアントが使うws等）の
+// 読み込みで落ちないこと、DBサーバーへ保存した内容が起動し直しても残ることを見る（ADR-0013）。
+const ROOT = fileURLToPath(new URL('../../', import.meta.url));
+const SQLD = spawnSync('sqld', ['--version'], { encoding: 'utf8' }).status === 0;
+const skip = SQLD ? false : process.env.CI ? false : 'sqldがありません（開発環境に入り直してください）';
+
+async function freePort() {
+  const server = createServer();
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address();
+  await new Promise((resolve) => server.close(resolve));
+  return port;
+}
+
+/** 子プロセスを起動し、テストの終わりに止める。標準出力・標準エラーはまとめて保持する。 */
+function start(t, command, args, env) {
+  const child = spawn(command, args, { cwd: ROOT, env: { PATH: process.env.PATH, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+  let output = '';
+  child.stdout.on('data', (chunk) => { output += chunk; });
+  child.stderr.on('data', (chunk) => { output += chunk; });
+  const exited = new Promise((resolve) => child.once('exit', (code) => resolve(code)));
+  const stop = async () => {
+    if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+    return exited;
+  };
+  t.after(stop);
+  return { exited, stop, output: () => output };
+}
+
+async function waitFor(probe, message) {
+  for (let attempt = 0; attempt < 150; attempt++) {
+    try { if (await probe()) return; } catch { /* まだ起動していない */ }
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
+  assert.fail(message);
+}
+
+test('ビルドしたサーバーは読み込みで落ちず、DBに接続できないときは固定のコードだけを記録して止まる', async (t) => {
+  const port = await freePort();
+  const app = start(t, process.execPath, ['dist/server.js'], {
+    NODE_ENV: 'production', INUI_POC_PORT: String(await freePort()), INUI_DB_URL: `http://127.0.0.1:${port}`,
+  });
+  assert.equal(await app.exited, 1);
+  const output = app.output();
+  assert.match(output, /"event":"server_failed"/);
+  assert.match(output, /"error_code":"db_setup_failed"/);
+  assert.doesNotMatch(output, /Dynamic require|at file:|Error:/);
+});
+
+test('本体のDBサーバーに保存したタスクとボードは、アプリを起動し直しても残る', { skip }, async (t) => {
+  assert.ok(SQLD, 'sqldがありません。CIでは開発環境（nix develop）にsqldを入れてください。');
+  const directory = mkdtempSync(join(tmpdir(), 'inui-sqld-app-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const dbPort = await freePort();
+  const appPort = await freePort();
+  const db = `http://127.0.0.1:${dbPort}`;
+  const origin = `http://127.0.0.1:${appPort}`;
+  start(t, 'sqld', ['--no-welcome', '--http-listen-addr', `127.0.0.1:${dbPort}`, '-d', join(directory, 'data')], {});
+  await waitFor(async () => (await fetch(`${db}/v2/pipeline`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requests: [{ type: 'execute', stmt: { sql: 'SELECT 1' } }, { type: 'close' }] }),
+  })).ok, 'DBサーバーが起動しませんでした。');
+  const startApp = async () => {
+    const app = start(t, process.execPath, ['dist/server.js'], {
+      NODE_ENV: 'production', INUI_POC_PORT: String(appPort), INUI_DB_URL: db, LOG_LEVEL: 'warn',
+    });
+    await waitFor(async () => (await fetch(`${origin}/api/health`)).ok, 'アプリが起動しませんでした。\n' + app.output());
+    return app;
+  };
+  const post = (path, body) => fetch(`${origin}${path}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify(body),
+  });
+  let app = await startApp();
+  assert.equal((await post('/api/tasks/local', { title: 'DBサーバーに保存するタスク' })).status, 201);
+  assert.equal((await post('/api/whiteboards', { name: '永続化の確認' })).status, 201);
+  await app.stop();
+  app = await startApp();
+  const tasks = await (await fetch(`${origin}/api/tasks/local`)).json();
+  const boards = await (await fetch(`${origin}/api/whiteboards`)).json();
+  assert.deepEqual(tasks.tasks.map((task) => task.title), ['DBサーバーに保存するタスク']);
+  assert.deepEqual(boards.boards.map((board) => board.name), ['永続化の確認']);
+  await app.stop();
+});

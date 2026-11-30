@@ -3,8 +3,8 @@ import { serve } from '@hono/node-server';
 import { TaskStore } from '@inui/feature-tasks/server';
 import { BoardStore } from '@inui/feature-whiteboard/server';
 import { createApp } from './api.ts';
-import { openAppDatabase } from './db.ts';
-import { APP_NAME, appPort, buildId, DEFAULT_DB_PATH } from './local-config.ts';
+import { configuredDatabase, openAppDatabase } from './db.ts';
+import { APP_NAME, appPort, buildId } from './local-config.ts';
 import { createLogger, logLevel } from './logger.ts';
 import type { Logger } from './logger.ts';
 
@@ -23,8 +23,8 @@ const FONT_FILE = /^[A-Za-z0-9_-]{1,120}\.woff2$/;
 /** 起動失敗も生の例外を表示せず、IPv4 loopbackで開始する。 */
 async function start(logger: Logger, build: string): Promise<void> {
   const port = appPort();
-  // DBを開けない・表を更新できない場合も、例外の本文は出さずに固定のコードだけを記録する。
-  const opened = await openAppDatabase(DEFAULT_DB_PATH).catch(() => undefined);
+  // DBを開けない・表を更新できない場合（INUI_DB_URLの誤りやDBサーバーの未起動を含む）も、例外の本文は出さずに固定のコードだけを記録する。
+  const opened = await Promise.resolve().then(() => openAppDatabase(configuredDatabase())).catch(() => undefined);
   if (!opened) {
     logger.error('server_failed', { error_code: 'db_setup_failed' });
     process.exitCode = 1;

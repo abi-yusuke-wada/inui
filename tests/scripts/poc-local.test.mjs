@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runLocal, serviceEnv, checkService, localJevDir, warmUpLocalJev } from '../../scripts/poc-local.mjs';
+import { runLocal, serviceEnv, checkService, checkDatabase, databaseArgs, dbOptions, localJevDir, warmUpLocalJev } from '../../scripts/poc-local.mjs';
 import { buildLocalRequest } from '../../packages/core/src/index.ts';
 const BUILD = 'a'.repeat(64);
 
@@ -367,4 +367,73 @@ test('停止処理中に2回目のシグナルが届いても、リスナーを�
   assert.deepEqual(h.stopped, ['local-jev', 'app']);
   assert.deepEqual(duringStop, [1, 1]);
   for (const name of ['SIGINT', 'SIGTERM', 'SIGHUP']) assert.equal(process.listenerCount(name), baseline[name]);
+});
+
+test('DBサーバーは、本体のチェックアウト（置き場所あり）では最初に起動し、アプリにだけ接続先を渡す', async () => {
+  const checked = [];
+  const h = harness({
+    db: { url: 'http://127.0.0.1:8767', dir: '/test-only/.local-poc/sqld' },
+    check: async (service, _fetch, _port, _build, url) => {
+      checked.push([service, url]);
+      return h.launched.includes(service);
+    },
+    launch: (service, _port, db) => {
+      h.launched.push(service);
+      if (service === 'db') assert.deepEqual(db, { url: 'http://127.0.0.1:8767', dir: '/test-only/.local-poc/sqld' });
+      return { exited: new Promise(() => {}), stop: async () => { h.stopped.push(service); } };
+    },
+    sleep: async () => {},
+  });
+  assert.equal(await runLocal('smoke', h.options), 0);
+  assert.deepEqual(h.launched, ['db', 'local-jev', 'app']);
+  assert.deepEqual(checked[0], ['db', 'http://127.0.0.1:8767']);
+  // 自分が起動したサーバーは、検証の後に止める（DBのデータはsqldのディレクトリに残る）。
+  assert.deepEqual(h.stopped.sort(), ['app', 'db', 'local-jev']);
+  assert.equal(serviceEnv({ PATH: '/test-only/bin' }, undefined, { dbUrl: 'http://127.0.0.1:8767' }).INUI_DB_URL, 'http://127.0.0.1:8767');
+  assert.equal(Object.hasOwn(serviceEnv({ PATH: '/test-only/bin', INUI_DB_URL: 'http://127.0.0.1:8767' }), 'INUI_DB_URL'), false);
+  assert.deepEqual(databaseArgs('http://127.0.0.1:8767', '/test-only/sqld'),
+    ['--no-welcome', '--http-listen-addr', '127.0.0.1:8767', '-d', '/test-only/sqld']);
+});
+
+test('worktreeでは、DBサーバーの接続先がなければ確かめず、接続先だけがあれば起動せず、未起動なら案内して止まる', async () => {
+  const none = harness();
+  assert.equal(await runLocal('smoke', { ...none.options, db: {} }), 0);
+  assert.deepEqual(none.launched, []);
+  const checked = [];
+  const optIn = harness({
+    db: { url: 'http://127.0.0.1:8767' },
+    check: async (service) => { checked.push(service); return service !== 'db'; },
+  });
+  assert.equal(await runLocal('smoke', optIn.options), 1);
+  assert.deepEqual(checked, ['db']);
+  assert.deepEqual(optIn.launched, []);
+  assert.ok(optIn.logs.some((line) => line.includes('DBサーバーが起動していません')));
+});
+
+test('DBサーバーの設定は、接続先と絶対パスの置き場所の組み合わせだけを受け付ける', () => {
+  assert.deepEqual(dbOptions({}), { url: undefined, dir: undefined });
+  assert.deepEqual(dbOptions({ INUI_DB_URL: '', INUI_DB_DIR: '' }), { url: undefined, dir: undefined });
+  assert.deepEqual(dbOptions({ INUI_DB_URL: 'http://127.0.0.1:8767', INUI_DB_DIR: '/root/inui/.local-poc/sqld' }),
+    { url: 'http://127.0.0.1:8767', dir: '/root/inui/.local-poc/sqld' });
+  assert.throws(() => dbOptions({ INUI_DB_DIR: '/root/inui/.local-poc/sqld' }), /INUI_DB_URL・INUI_DB_DIR/);
+  assert.throws(() => dbOptions({ INUI_DB_URL: 'http://127.0.0.1:8767', INUI_DB_DIR: 'relative/sqld' }), /INUI_DB_URL・INUI_DB_DIR/);
+  assert.throws(() => dbOptions({ INUI_DB_URL: 'http://example.com:8767' }), /INUI_DB_URLには/);
+});
+
+test('DBサーバーの確認は、libSQLの問い合わせに応えたときだけ起動済みとし、別のサービスや接続拒否を区別する', async () => {
+  const requests = [];
+  const ok = await checkDatabase('http://127.0.0.1:8767', async (url, init) => {
+    requests.push([url, init.method, JSON.parse(init.body)]);
+    return Response.json({ baton: null, results: [{ type: 'ok', response: { type: 'execute' } }, { type: 'ok' }] });
+  });
+  assert.equal(ok, true);
+  assert.equal(requests[0][0], 'http://127.0.0.1:8767/v2/pipeline');
+  assert.equal(requests[0][1], 'POST');
+  assert.equal(requests[0][2].requests[0].stmt.sql, 'SELECT 1');
+  const refused = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } });
+  assert.equal(await checkDatabase('http://127.0.0.1:8767', async () => { throw refused; }), false);
+  await assert.rejects(checkDatabase('http://127.0.0.1:8767', async () => Response.json({ app: 'other' })), /別のサービス/);
+  await assert.rejects(checkDatabase('http://127.0.0.1:8767', async () => new Response('', { status: 404 })), /HTTP 404/);
+  await assert.rejects(checkDatabase('http://127.0.0.1:8767', async () => { throw new Error(PRIVATE_DETAIL); }),
+    (error) => error.message.includes('DBサーバーへの接続を確認できません') && !error.message.includes(PRIVATE_DETAIL));
 });
