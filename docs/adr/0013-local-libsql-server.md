@@ -39,7 +39,7 @@
 - アプリは、環境変数 `INUI_DB_URL`（`http://127.0.0.1:<ポート>` か `http://localhost:<ポート>` だけを受け付ける）があればlibSQLのサーバーへ、なければ従来どおりローカルのSQLiteファイルへ接続する。接続先の値はログ・応答に含めない。
 - `make app-dev`・`app-smoke` は、本体のチェックアウトで実行したときだけ、`sqld` を起動（起動済みなら再利用）し、アプリに `INUI_DB_URL` を渡す。worktreeでは起動せず、利用者が `INUI_DB_URL` を設定した場合だけ共有のサーバーに接続する。
 - 接続口（`Database`）の実装を `@inui/feature-kit/db` に足す。業務機能の保存処理は変えない。1回に渡すSQLは1文だけ、トランザクションの区切りは `batch` だけという約束は、サーバーでも守る。
-- 本体の `app.sqlite` のデータは0件のため、引き継がない（サーバーは空から始め、起動時のマイグレーションで表を作る）。旧題材の `applications`・`metadata` 表も持ち込まない。
+- 本体の `app.sqlite` のデータは0件のため、自動では引き継がない（サーバーは空から始め、起動時のマイグレーションで表を作る）。旧題材の `applications`・`metadata` 表も持ち込まない。ファイルにデータがある場合は、DBサーバーの起動中に `make db-restore FILE=.local-poc/app.sqlite` で写せる（DBサーバーの内容は、ファイルの内容に置き換わる。PR #56 のレビューの指摘）。
 - バックアップと戻し方は、接続口（`Database`）を通して業務データの表（`local_tasks`・`whiteboards`）の行を写す形にする。`make db-backup` は接続先の行を新しいSQLiteファイル（`.local-poc/backups/app-<日時>.sqlite`、表はマイグレーションで作る）へ書き出し、`make db-restore` はそのファイルの行で接続先の行を置き換える。置き換えは1つのトランザクションで行い、途中で失敗したら元のまま残す。サーバーを止めずに実行でき、sqldの内部のファイル形式に依存しない。
 - サーバーへ同梱するクライアントの依存（`ws` 等のCommonJS）がNode標準のモジュールを読めるよう、ESMのビルドの先頭で `require` を用意する（`createRequire`）。用意しないと、DBの設定に関わらず、アプリが読み込みの時点で落ちた（2026-11-30に確認）。
 
@@ -47,6 +47,7 @@
 
 - 開発環境に `sqld`、`@inui/feature-kit` に `@libsql/client` が加わる。依存の取得と開発環境の入り直しに通信が要る。
 - 本体で `make app-dev` を使う限り、普段使いのデータはチェックアウトに関係なく1か所に残る。worktreeの `app.sqlite` は、従来どおりそのチェックアウトの検証用になる。
+- worktreeで `INUI_DB_URL` を設定したまま `make app-reset`・`make db-restore` を実行すると、共有のDBサーバーの内容が置き換わる。実行手順に、実行前に設定を外すこと（共有のサーバーを空にする場合は先に `make db-backup`）を書いた。
 - 部署向けの展開でTurso Cloudへ接続するときは、同じクライアントで、URL（`libsql://…`）とトークンを与える形になる見込み。トークンの扱いと、`INUI_DB_URL` で受け付けるURLの広げ方は、展開の形を決めるとき（#13・#14）に扱う。
 - nixpkgs（nixos-26.05）の `sqld` 0.24.32 で、STRICT表の型・`json_valid` の制約・`UPDATE … RETURNING`、`batch` の途中で失敗したときの取り消し、1回に1文だけの約束（2文目以降は実行せず失敗する）、64ビットの整数とBLOBの読み取り、マイグレーションの適用を確かめた（`packages/features/kit/tests/db-remote.test.ts`）。ビルドしたアプリを起動し、保存したタスク・ボードが起動し直しても残ること、バックアップから戻せることも確かめた（`tests/scripts/poc-db-server.test.mjs` 等）。これらのテストは、sqldがない手元では飛ばし、CI（開発環境に入る）ではsqldがなければ失敗にする。
 - `sqld` の新機能の開発は止まっている。Turso Cloud側の新しいエンジン（tursodb）へ移る場合は、クライアントとローカルのサーバーを改めて比べる。

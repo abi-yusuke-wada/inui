@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -54,7 +54,25 @@ test('バックアップは業務データの行をそのまま新しいファ�
   assert.equal(path, join(directory, 'backups', 'app-20261130T010203Z.sqlite'));
   assert.deepEqual(counts, { local_tasks: 2, whiteboards: 1 });
   assert.deepEqual(await snapshot(path), await snapshot(source));
+  const published = readFileSync(path);
   await assert.rejects(writeBackup({ path: source }, join(directory, 'backups'), now), /同じ名前のバックアップ/);
+  // 先にあったバックアップは変わらず、一時的なファイルも残らない。
+  assert.deepEqual(readFileSync(path), published);
+  assert.deepEqual(readdirSync(join(directory, 'backups')), ['app-20261130T010203Z.sqlite']);
+});
+
+test('写す途中で失敗したバックアップは、正式な名前でも一時的な名前でも残さない', async (t) => {
+  const directory = temporaryDirectory(t);
+  const source = join(directory, 'app.sqlite');
+  await filledDatabase(source);
+  // 写す元のボードの表を壊し、タスクを写した後の読み込みで失敗させる。
+  const { db } = await openAppDatabase(source);
+  await db.run('DROP TABLE whiteboards');
+  await db.close();
+  const backups = join(directory, 'backups');
+  mkdirSync(backups);
+  await assert.rejects(writeBackup({ path: source }, backups, new Date('2026-11-30T00:00:00Z')));
+  assert.deepEqual(readdirSync(backups), []);
 });
 
 test('戻すときは、接続先の業務データをバックアップの内容に置き換え、バックアップのファイルは変えない', async (t) => {
@@ -71,6 +89,10 @@ test('戻すときは、接続先の業務データをバックアップの内�
   assert.deepEqual(await restoreBackup(path, { path: target }), { local_tasks: 2, whiteboards: 1 });
   assert.deepEqual(await snapshot(target), before);
   assert.deepEqual(await snapshot(path), before);
+  // DBサーバーへ切り替える前のファイル（.local-poc/app.sqlite）からも、同じ方法で写せる。
+  const fresh = join(directory, 'fresh.sqlite');
+  assert.deepEqual(await restoreBackup(source, { path: fresh }), { local_tasks: 2, whiteboards: 1 });
+  assert.deepEqual(await snapshot(fresh), await snapshot(source));
 });
 
 test('写す途中で失敗したら、写し先は元のまま残る', async (t) => {

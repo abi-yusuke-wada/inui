@@ -1,4 +1,6 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, statSync } from 'node:fs';
+import { link, rm } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openLocalDatabase } from '@inui/feature-kit/db';
@@ -13,20 +15,39 @@ function stamp(date: Date): string {
   return date.toISOString().replace(/[-:]/g, '').replace(/\.\d+Z$/, 'Z');
 }
 
+const SAME_NAME = '同じ名前のバックアップがあります。少し待ってから実行し直してください。';
+
 /**
  * 接続先の業務データを、新しいSQLiteファイルへ書き出す（表はマイグレーションで作る）。
- * 書き出したファイルは、そのままローカルのDBとしても開ける。同じ名前のファイルがあれば上書きしない。
+ * 書き出したファイルは、そのままローカルのDBとしても開ける。
+ * 書き終わるまでは一時的な名前で作り、写し終えて閉じた後に正式な名前へ公開する。途中で失敗したときは、
+ * 書きかけのファイル（表だけで行のないもの）をバックアップとして残さない（戻すとデータを消してしまうため）。
+ * 公開はリンクで行い、同じ名前のファイルがあれば（同じ秒に始めた別のバックアップを含む）上書きせずに失敗する。
  */
 export async function writeBackup(target: DatabaseTarget, directory = BACKUP_DIRECTORY, now = new Date()) {
   const path = resolve(directory, `app-${stamp(now)}.sqlite`);
-  if (existsSync(path)) throw new Error('同じ名前のバックアップがあります。少し待ってから実行し直してください。');
-  const { db: source } = await openAppDatabase(target);
+  if (existsSync(path)) throw new Error(SAME_NAME);
+  const temporary = resolve(directory, `.app-${stamp(now)}-${process.pid}-${randomUUID()}.sqlite.tmp`);
   try {
-    const { db: backup } = await openAppDatabase(path);
+    let counts: Awaited<ReturnType<typeof copyData>>;
+    const { db: source } = await openAppDatabase(target);
     try {
-      return { path, counts: await copyData(source, backup) };
-    } finally { await backup.close(); }
-  } finally { await source.close(); }
+      const { db: backup } = await openAppDatabase(temporary);
+      try {
+        counts = await copyData(source, backup);
+      } finally { await backup.close(); }
+    } finally { await source.close(); }
+    try {
+      await link(temporary, path);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(SAME_NAME);
+      throw error;
+    }
+    return { path, counts };
+  } finally {
+    // 公開した後は正式な名前だけを残し、失敗したときは書きかけのファイルを消す。
+    await rm(temporary, { force: true });
+  }
 }
 
 /** バックアップのファイルの業務データで、接続先の業務データを置き換える。バックアップのファイルは変更しない。 */
