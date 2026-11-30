@@ -166,3 +166,17 @@ test('業務データの表がないファイル（空のファイルや別のSQ
   assert.deepEqual(await restoreBackup(blank, { path: target }), { local_tasks: 0, whiteboards: 0 });
   assert.deepEqual(await snapshot(target), { tasks: [], boards: [] });
 });
+
+test('同じ名前でも列の形が違う業務の表を含むファイルからは戻さず、接続先を変えない', async (t) => {
+  const directory = temporaryDirectory(t);
+  const target = join(directory, 'app.sqlite');
+  await filledDatabase(target);
+  const before = await snapshot(target);
+  // 別のアプリのDB等。マイグレーション（CREATE TABLE IF NOT EXISTS）では表の形は変わらず、行が0件だと、写すと接続先を空にしてしまう。
+  const other = join(directory, 'other-whiteboards.sqlite');
+  const db = new DatabaseSync(other);
+  db.exec('CREATE TABLE whiteboards (id INTEGER PRIMARY KEY, title TEXT)');
+  db.close();
+  await assert.rejects(restoreBackup(other, { path: target }), /表の形が/);
+  assert.deepEqual(await snapshot(target), before);
+});
