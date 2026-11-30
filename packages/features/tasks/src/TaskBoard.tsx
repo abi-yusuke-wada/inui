@@ -1,20 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FormEvent } from 'react';
-import { ApiError, errorMessage, fetchJson } from '@inui/feature-kit/web';
+import { errorMessage, fetchJson } from '@inui/feature-kit/web';
 import { Feedback, Loading, useLatestRequest } from '@inui/feature-kit/react';
-import { MAX_TITLE_LENGTH, parseExternal, parseLocalTask, parseLocalTasks } from './client.ts';
-import type { ExternalResult, GitHubReason, LocalTask, TaskStatus } from './client.ts';
-
-const REASON_NAMES = {
-  assigned: '担当', authored: '自分のPR', ci_failed: 'CI失敗', review_requested: 'レビュー依頼', mentioned: 'メンション',
-} as const satisfies Record<GitHubReason, string>;
-
-/** GitHubの失敗は、コードに応じて設定の確認か再試行を案内する。 */
-function githubError(error: unknown): string {
-  if (error instanceof ApiError && error.code === 'upstream_auth') return 'GitHubの認証に失敗しました。トークンと権限を確認してください。';
-  if (error instanceof ApiError && error.code === 'invalid_config') return 'GitHubの連携設定（INUI_GITHUB_TOKEN）の形式を確認してください。';
-  return errorMessage(error, 'GitHubからの取得');
-}
+import { MAX_TITLE_LENGTH, parseLocalTask, parseLocalTasks } from './client.ts';
+import type { LocalTask, TaskStatus } from './client.ts';
 
 const VIEW_KEY = 'inui.tasks.view';
 type View = 'todo' | 'kanban';
@@ -34,17 +23,14 @@ export default function TaskBoard() {
   const [view, setView] = useState<View>(savedView);
   return <div className="panel task-panel">
     <div className="panel-heading"><p className="eyebrow">TASKS</p><h2>タスク</h2>
-      <p>自分のタスクと、GitHubのIssue・PRを並べて確認できます。GitHubのIssue・PRは読み取りだけです。</p></div>
+      <p>自分のタスクを、Todoか看板で確認できます。</p></div>
     <fieldset className="task-view-switch">
       <legend className="visually-hidden">自分のタスクの表示</legend>
       {([['todo', 'Todo'], ['kanban', '看板']] as const).map(([value, label]) =>
         <button key={value} type="button" className={'button ' + (view === value ? 'button-primary' : 'button-subtle')}
           aria-pressed={view === value} onClick={() => { setView(value); saveView(value); }}>{label}</button>)}
     </fieldset>
-    <div className={'task-columns' + (view === 'kanban' ? ' task-columns-kanban' : '')}>
-      <LocalTasks view={view} />
-      <GitHubTasks />
-    </div>
+    <LocalTasks view={view} />
   </div>;
 }
 
@@ -144,7 +130,6 @@ function LocalTasks({ view }: { view: View }) {
 
 /**
  * 自分のタスクを To do・Doing・Done の列に並べる。カードはドラッグで別の列へ移せる。
- * GitHubのIssue・PRは看板に載せず、別の欄で参照だけにする（inuiで閉じると管理が二重になるため）。
  * キーボードでも操作できるよう、カードに「←」「→」の移動ボタンを付ける。
  */
 function Kanban({ tasks, busy, onMove, onRemove }: {
@@ -195,57 +180,4 @@ function Kanban({ tasks, busy, onMove, onRemove }: {
       </section>;
     })}
   </div>;
-}
-
-/** 自分が担当のIssue、自分が作ったPR、レビューを依頼されたPR、自分へのメンションを、リンクとして並べる。 */
-function GitHubTasks() {
-  const [result, setResult] = useState<ExternalResult>();
-  const [loading, setLoading] = useState(false);
-  const [error, setError] = useState('');
-  const requests = useLatestRequest();
-
-  const load = useCallback(async () => {
-    const request = requests.begin();
-    setLoading(true);
-    setError('');
-    try {
-      const data = parseExternal(await fetchJson('/api/tasks/github', { signal: request.signal }));
-      if (request.isCurrent()) setResult(data);
-    } catch (failure) {
-      if (request.isCurrent()) setError(githubError(failure));
-    } finally {
-      if (request.isCurrent()) setLoading(false);
-    }
-  }, [requests]);
-  useEffect(() => { void load(); }, [load]);
-
-  return <section className="task-column" aria-labelledby="github-tasks-title">
-    <p className="eyebrow">GITHUB</p>
-    <h3 id="github-tasks-title">GitHub<span className="status-pill task-readonly">参照のみ</span></h3>
-    <p className="task-source-note">自分が担当のIssue、自分が作ったPR（CIが失敗したものに印）、レビューを依頼されたPR、自分へのメンション</p>
-    {result?.configured && <button className="text-button" type="button" disabled={loading} onClick={() => { void load(); }}>再読み込み</button>}
-    {loading && <Loading message="GitHubから読み込んでいます…" />}
-    {error && <Feedback message={error} onRetry={() => { void load(); }} />}
-    {result && !result.configured && <div className="empty-state" role="status">
-      <p>GitHubとは連携していません。</p>
-      <span>アプリの起動前に環境変数 INUI_GITHUB_TOKEN を設定すると表示できます。</span>
-    </div>}
-    {result?.configured && result.tasks.length === 0 && result.omitted === 0 && <div className="empty-state" role="status"><p>該当するチケットはありません。</p></div>}
-    {result?.configured && result.omitted > 0 && <p className="task-source-note" role="status">
-      件数が多いため、最大{result.omitted}件を表示していません（条件ごとに更新が新しい100件まで表示）。GitHubで確認してください。
-    </p>}
-    {result?.configured && result.tasks.length > 0 && <ul className="task-list">
-      {result.tasks.map((task) => <li key={task.id} className="task-item task-external">
-        <a href={task.url} target="_blank" rel="noopener noreferrer">
-          <span className="task-key">{task.key}</span>
-          <span>{task.title}</span>
-        </a>
-        <p className="task-meta">
-          {task.kind === 'pull_request' && <span className="status-pill">PR</span>}
-          {task.reasons?.map((reason) => <span key={reason}
-            className={reason === 'ci_failed' ? 'status-pill task-alert' : 'status-pill'}>{REASON_NAMES[reason]}</span>)}
-        </p>
-      </li>)}
-    </ul>}
-  </section>;
 }
