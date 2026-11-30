@@ -4,7 +4,8 @@ import { TaskStore } from '@inui/feature-tasks/server';
 import { BoardStore } from '@inui/feature-whiteboard/server';
 import { createApp } from './api.ts';
 import { configuredDatabase, openAppDatabase } from './db.ts';
-import { APP_NAME, appPort, buildId } from './local-config.ts';
+import type { DatabaseTarget } from './db.ts';
+import { APP_NAME, appPort, buildId, databaseId } from './local-config.ts';
 import { createLogger, logLevel } from './logger.ts';
 import type { Logger } from './logger.ts';
 
@@ -24,8 +25,10 @@ const FONT_FILE = /^[A-Za-z0-9_-]{1,120}\.woff2$/;
 async function start(logger: Logger, build: string): Promise<void> {
   const port = appPort();
   // DBを開けない・表を更新できない場合（INUI_DB_URLの誤りやDBサーバーの未起動を含む）も、例外の本文は出さずに固定のコードだけを記録する。
-  const opened = await Promise.resolve().then(() => openAppDatabase(configuredDatabase())).catch(() => undefined);
-  if (!opened) {
+  let target: DatabaseTarget | undefined;
+  try { target = configuredDatabase(); } catch { /* 下で、開けなかった場合と同じく記録する。 */ }
+  const opened = target ? await openAppDatabase(target).catch(() => undefined) : undefined;
+  if (!target || !opened) {
     logger.error('server_failed', { error_code: 'db_setup_failed' });
     process.exitCode = 1;
     return;
@@ -41,7 +44,9 @@ async function start(logger: Logger, build: string): Promise<void> {
       return c.body(content, 200, { 'Content-Type': contentType });
     });
   }
-  app.get('/api/health', (c) => c.json({ app: APP_NAME, build }));
+  // 起動スクリプトが、同じビルドでも別のDBに接続したアプリを再利用しないよう、接続先の識別子も返す（値そのものは返さない）。
+  const databaseIdentity = databaseId(target);
+  app.get('/api/health', (c) => c.json({ app: APP_NAME, build, db: databaseIdentity }));
   app.get('/excalidraw/index.css', async (c) => {
     const content = await readFile(new URL('./public/excalidraw/index.css', import.meta.url)).catch(() => undefined);
     if (!content) return c.notFound();

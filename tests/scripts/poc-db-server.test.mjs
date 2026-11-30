@@ -80,6 +80,11 @@ test('本体のDBサーバーに保存したタスクとボードは、アプリ
     method: 'POST', headers: { 'Content-Type': 'application/json', Origin: origin }, body: JSON.stringify(body),
   });
   let app = await startApp();
+  // 起動スクリプトが照合する接続先の識別子は、ビルドしたサーバーと同じ計算になる（URLそのものは返さない）。
+  const { databaseId } = await import('../../src/local-config.ts');
+  const health = await (await fetch(`${origin}/api/health`)).json();
+  assert.equal(health.db, databaseId({ url: db }));
+  assert.equal(JSON.stringify(health).includes(String(dbPort)), false);
   assert.equal((await post('/api/tasks/local', { title: 'DBサーバーに保存するタスク' })).status, 201);
   assert.equal((await post('/api/whiteboards', { name: '永続化の確認' })).status, 201);
   await app.stop();

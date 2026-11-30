@@ -4,7 +4,10 @@ import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { runLocal, serviceEnv, checkService, checkDatabase, databaseArgs, dbOptions, localJevDir, warmUpLocalJev } from '../../scripts/poc-local.mjs';
 import { buildLocalRequest } from '../../packages/core/src/index.ts';
+import { databaseId, DEFAULT_DB_PATH } from '../../src/local-config.ts';
 const BUILD = 'a'.repeat(64);
+// このチェックアウトのDBファイルに接続したアプリが返す識別子。
+const FILE_DB = databaseId({ path: DEFAULT_DB_PATH });
 
 const PRIVATE_DETAIL = 'test-only-private-failure';
 
@@ -248,7 +251,7 @@ test('health確認はappと固定NLIを識別し、接続拒否だけを未起�
     urls.push(url);
     assert.equal(init.redirect, 'error');
     assert.ok(init.signal instanceof AbortSignal);
-    return Response.json(url.includes(':8766/') ? { app: 'inui-local-poc', build: BUILD }
+    return Response.json(url.includes(':8766/') ? { app: 'inui-local-poc', build: BUILD, db: FILE_DB }
       : { ok: true, default_model: 'nli-deberta-large' });
   };
   assert.equal(await checkService('app', healthy, 8766, BUILD), true);
@@ -287,6 +290,21 @@ test('別のブランチやworktreeでビルドしたアプリは再利用せず
   await assert.rejects(checkService('app', async () => Response.json({ other: [] }), 8766, BUILD), /別の設定・サービス/);
 });
 
+test('同じビルドでも、別のDBに接続したアプリは再利用せず、同じDBなら再利用する', async () => {
+  const serverDb = databaseId({ url: 'http://127.0.0.1:8767' });
+  const answer = (db) => async () => Response.json({ app: 'inui-local-poc', build: BUILD, ...(db ? { db } : {}) });
+  // DBサーバーを指定したのに、ファイルに接続したアプリ（またはDBの識別子を返さない以前のビルド）が動いている。
+  for (const db of [FILE_DB, undefined]) {
+    await assert.rejects(checkService('app', answer(db), 8766, BUILD, 'http://127.0.0.1:8767'), /別のDBに接続したアプリ/);
+  }
+  // ファイルを使うのに、DBサーバーに接続したアプリが動いている。
+  await assert.rejects(checkService('app', answer(serverDb), 8766, BUILD), /別のDBに接続したアプリ/);
+  assert.equal(await checkService('app', answer(serverDb), 8766, BUILD, 'http://127.0.0.1:8767'), true);
+  assert.equal(await checkService('app', answer(FILE_DB), 8766, BUILD), true);
+  // 識別子は接続先の値を含まない。
+  assert.match(serverDb, /^[0-9a-f]{64}$/);
+});
+
 test('選択した18766を起動確認・子への設定・smoke・案内URLで共有し、NLIは8765に保つ', async () => {
   const checked = [];
   const launched = [];
@@ -311,7 +329,7 @@ test('選択した18766を起動確認・子への設定・smoke・案内URLで�
   const urls = [];
   const fetchImpl = async (url) => {
     urls.push(url);
-    return Response.json(url.includes(':18766/') ? { app: 'inui-local-poc', build: BUILD } : { ok: true, default_model: 'nli-deberta-large' });
+    return Response.json(url.includes(':18766/') ? { app: 'inui-local-poc', build: BUILD, db: FILE_DB } : { ok: true, default_model: 'nli-deberta-large' });
   };
   assert.equal(await checkService('app', fetchImpl, 18766, BUILD), true);
   assert.equal(await checkService('local-jev', fetchImpl, 18766), true);

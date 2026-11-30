@@ -56,12 +56,28 @@ function skipSpaceAndComments(sql: string, from = 0): number {
 }
 
 /**
+ * 最初の文が始まる位置を返す。空白・コメントに加えて、先頭の空の文（「;」）も読み飛ばす。
+ * SQLiteもsqldも先頭の空の文を読み飛ばして次の文を実行するため、「; COMMIT」のような文で
+ * トランザクションの区切りの検査をすり抜けさせない。
+ */
+function statementStart(sql: string): number {
+  let index = skipSpaceAndComments(sql);
+  while (sql.charAt(index) === ';') index = skipSpaceAndComments(sql, index + 1);
+  return index;
+}
+
+/** トランザクションの開始・確定・取り消しの文か。 */
+function isTransactionControl(sql: string): boolean {
+  return TRANSACTION_CONTROL.test(sql.slice(statementStart(sql)));
+}
+
+/**
  * 1つの文だけを準備する。node:sqliteは最初の文だけを準備し、2つ目以降を黙って捨てるため、
  * 残りがあれば失敗させる（Tursoへの要求も1要素1文になる）。トランザクションの区切りはbatchだけが行い、
  * 文の中で確定・取り消しをさせない（途中で確定されると、まとめて確定する約束が守れないため）。
  */
 function prepareOne(db: DatabaseSync, sql: string): StatementSync {
-  if (TRANSACTION_CONTROL.test(sql.slice(skipSpaceAndComments(sql)))) {
+  if (isTransactionControl(sql)) {
     throw new Error('トランザクションの開始・確定・取り消しはbatchに任せてください。');
   }
   const statement = db.prepare(sql);
@@ -125,7 +141,7 @@ export function openLocalDatabase(path: string): Database {
 
 /** トランザクションの区切りはbatchだけが行う（ローカルの実装と同じ約束）。 */
 function checkNotTransactionControl(sql: string): void {
-  if (TRANSACTION_CONTROL.test(sql.slice(skipSpaceAndComments(sql)))) {
+  if (isTransactionControl(sql)) {
     throw new Error('トランザクションの開始・確定・取り消しはbatchに任せてください。');
   }
 }

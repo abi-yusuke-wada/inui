@@ -4,7 +4,7 @@ import { mkdirSync } from 'node:fs';
 import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { isAbsolute } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
-import { APP_NAME, appPort, appOrigin, buildId, dbUrl } from '../src/local-config.ts';
+import { APP_NAME, appPort, appOrigin, buildId, databaseId, dbUrl, DEFAULT_DB_PATH } from '../src/local-config.ts';
 import { logLevel } from '../src/logger.ts';
 import { LOCAL_MODEL, buildLocalRequest, parseLocalResponse } from '../packages/core/src/index.ts';
 import { probeHttp } from './poc-probe.mjs';
@@ -59,6 +59,7 @@ export function serviceEnv(parent = process.env, port, { dbUrl: url } = {}) {
 }
 
 const OTHER_BUILD = 'アプリのポートでは、別のビルド（別のブランチやworktree）のアプリが起動しています。そのアプリを停止してから起動し直してください。';
+const OTHER_DATABASE = 'アプリのポートでは、別のDBに接続したアプリが起動しています。そのアプリを停止してから起動し直してください。';
 
 /**
  * 接続拒否だけを未起動とし、別のサービスや権限エラーを上書きしない。
@@ -88,6 +89,8 @@ export async function checkService(service, fetchImpl = globalThis.fetch, port, 
     try { local = expectedBuild ?? await buildId(new URL('../dist/', import.meta.url)); }
     catch { throw new LocalError('手元のビルドを確認できません。make app-build を実行してください。'); }
     if (body.build !== local) throw new LocalError(OTHER_BUILD);
+    // 同じビルドでも、別のDB（INUI_DB_URLの違い）に接続したアプリは再利用しない。接続先の値は応答に含まれず、識別子で照合する。
+    if (body.db !== databaseId(databaseUrl ? { url: databaseUrl } : { path: DEFAULT_DB_PATH })) throw new LocalError(OTHER_DATABASE);
   }
   return true;
 }

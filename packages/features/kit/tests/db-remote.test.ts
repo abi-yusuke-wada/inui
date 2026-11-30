@@ -125,7 +125,8 @@ test('サーバーでも、1回に渡せるSQLは1文だけで、2文目以降�
 test('サーバーでも、トランザクションの開始・確定・取り消しは文として受け付けない', { skip }, async (t) => {
   const db = await remoteDatabase(t);
   await db.run('CREATE TABLE notes (id TEXT PRIMARY KEY) STRICT');
-  for (const sql of ['BEGIN', 'COMMIT', 'ROLLBACK', '-- 確定する\n  COMMIT']) {
+  // 先頭の空の文（「;」）を付けても、すり抜けない（sqldも空の文を読み飛ばして次の文を実行するため）。
+  for (const sql of ['BEGIN', 'COMMIT', 'ROLLBACK', '-- 確定する\n  COMMIT', '; COMMIT', ';;BEGIN', ' ; /* c */ ; ROLLBACK']) {
     await assert.rejects(db.run(sql), /batchに任せて/, sql);
     await assert.rejects(db.batch([{ sql: "INSERT INTO notes VALUES ('a')" }, { sql }]), /batchに任せて/, sql);
   }

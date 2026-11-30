@@ -41,6 +41,14 @@ function checkedPort(port: number): number {
 }
 
 /**
+ * 接続先のDBの識別子。`/api/health`で返し、起動スクリプトが別のDBに接続したアプリを再利用しないよう照合する。
+ * 接続先の値（URL・パス）そのものは応答に含めない。
+ */
+export function databaseId(target: { url: string } | { path: string }): string {
+  return createHash('sha256').update('url' in target ? `url:${target.url}` : `file:${target.path}`).digest('hex');
+}
+
+/**
  * 接続するlibSQLのサーバー（INUI_DB_URL）。未設定か空ならローカルのSQLiteファイルを使う。
  * 今はローカルのサーバーだけを想定し、loopbackのhttpでポートを明示したものだけを受け付ける。値はエラーへ含めない。
  */
