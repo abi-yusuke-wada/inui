@@ -33,3 +33,44 @@ export function parseDecision(value: unknown): Decision {
   }
   throw new ApiError('invalid');
 }
+
+/** フィードバックから作ったIssue。リンクは、このリポジトリのIssueのURLだけを受け付ける。 */
+export interface FeedbackIssue {
+  number: number;
+  url: string;
+}
+export type FeedbackEntry = 'intent' | 'legacy';
+const FEEDBACK_ISSUE_URL = /^https:\/\/github\.com\/abi-yusuke-wada\/inui\/issues\/(\d{1,10})$/;
+
+/** 送信先（トークン）が設定されているかだけを受け取る。 */
+export function parseFeedbackStatus(value: unknown): boolean {
+  if (!isRecord(value) || typeof value.configured !== 'boolean' || Object.keys(value).length !== 1) throw new ApiError('invalid');
+  return value.configured;
+}
+
+export function parseFeedbackIssue(value: unknown): FeedbackIssue {
+  const issue = isRecord(value) ? value.issue : undefined;
+  const match = isRecord(issue) && typeof issue.url === 'string' ? FEEDBACK_ISSUE_URL.exec(issue.url) : null;
+  if (!isRecord(issue) || !match || !Number.isSafeInteger(issue.number) || Number(match[1]) !== issue.number) {
+    throw new ApiError('invalid');
+  }
+  return { number: issue.number as number, url: match[0] };
+}
+
+/** フィードバックの送信の失敗を、入力を残したまま再試行できるように案内する。 */
+export function feedbackErrorMessage(error: unknown): string {
+  if (error instanceof ApiError) {
+    if (error.code === 'feedback_unconfigured') {
+      return '送信先が設定されていません。INUI_FEEDBACK_TOKENを設定して、アプリを起動し直してください。';
+    }
+    if (error.code === 'upstream_auth') {
+      return 'GitHubで認証できませんでした。トークンの権限（このリポジトリのIssueの書き込み）と有効期限を確認してください。';
+    }
+    // 時間切れや応答を確かめられなかった場合は、Issueが作られていることがあるため、二重に作らないよう確認を促す。
+    if (error.kind === 'timeout' || error.kind === 'invalid' || error.status === 504 || error.code === 'upstream_invalid') {
+      return 'Issueを作れたか確認できませんでした。GitHubでIssueが作られていないか確かめてから、もう一度お試しください。';
+    }
+    if (error.status === 400) return '件名と内容を確認して、もう一度お試しください。';
+  }
+  return kitErrorMessage(error, 'Issueの作成');
+}

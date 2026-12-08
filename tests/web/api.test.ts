@@ -1,6 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { ApiError, LatestRequest, errorMessage, fetchJson, parseDecision } from '../../src/web/api.ts';
+import {
+  ApiError, LatestRequest, errorMessage, feedbackErrorMessage, fetchJson, parseDecision, parseFeedbackIssue, parseFeedbackStatus,
+} from '../../src/web/api.ts';
 
 test('新しい要求と画面の破棄は、以前の応答の反映を無効にする', () => {
   const gate = new LatestRequest();
@@ -132,4 +134,32 @@ test('通信の期限切れを取り消しやJSONエラーと区別する', asyn
       options?.signal?.addEventListener('abort', () => reject(new Error('abort')), { once: true });
     }),
   }), (error: unknown) => error instanceof ApiError && error.kind === 'timeout');
+});
+
+test('フィードバックで作ったIssueは、このリポジトリのIssueで番号が一致するリンクだけを受け付ける', () => {
+  assert.deepEqual(parseFeedbackIssue({ issue: { number: 59, url: 'https://github.com/abi-yusuke-wada/inui/issues/59' } }),
+    { number: 59, url: 'https://github.com/abi-yusuke-wada/inui/issues/59' });
+  for (const issue of [
+    { number: 59, url: 'https://github.com/example/inui/issues/59' },
+    { number: 59, url: 'https://github.com/abi-yusuke-wada/inui/pull/59' },
+    { number: 58, url: 'https://github.com/abi-yusuke-wada/inui/issues/59' },
+    { number: 59, url: 'javascript:alert(1)//https://github.com/abi-yusuke-wada/inui/issues/59' },
+    { number: '59', url: 'https://github.com/abi-yusuke-wada/inui/issues/59' },
+  ]) {
+    assert.throws(() => parseFeedbackIssue({ issue }), ApiError, JSON.stringify(issue));
+  }
+  assert.equal(parseFeedbackStatus({ configured: false }), false);
+  assert.throws(() => parseFeedbackStatus({ configured: 'yes' }), ApiError);
+  assert.throws(() => parseFeedbackStatus({ configured: true, token: 'x' }), ApiError);
+});
+
+test('フィードバックの失敗は、未設定・認証・結果不明（二重に作らないよう確認を促す）・入力を区別して案内する', () => {
+  assert.match(feedbackErrorMessage(new ApiError('http', 503, 'feedback_unconfigured')), /INUI_FEEDBACK_TOKEN/);
+  assert.match(feedbackErrorMessage(new ApiError('http', 502, 'upstream_auth')), /権限/);
+  for (const unknownResult of [new ApiError('timeout'), new ApiError('http', 504, 'upstream_timeout'),
+    new ApiError('http', 502, 'upstream_invalid'), new ApiError('invalid')]) {
+    assert.match(feedbackErrorMessage(unknownResult), /GitHubでIssueが作られていないか確かめて/);
+  }
+  assert.match(feedbackErrorMessage(new ApiError('http', 400, 'invalid_input')), /件名と内容/);
+  assert.match(feedbackErrorMessage(new ApiError('http', 502, 'upstream_unavailable')), /Issueの作成ができませんでした/);
 });

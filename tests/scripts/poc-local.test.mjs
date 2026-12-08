@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { runLocal, serviceEnv, checkService, localJevDir, warmUpLocalJev } from '../../scripts/poc-local.mjs';
+import { appSecretEnv, runLocal, serviceEnv, checkService, localJevDir, warmUpLocalJev } from '../../scripts/poc-local.mjs';
 import { buildLocalRequest } from '../../packages/core/src/index.ts';
 const BUILD = 'a'.repeat(64);
 
@@ -229,6 +229,15 @@ test('削除した連携（GitHub・Backlog・作業の再開画面）の変数�
   };
   const env = serviceEnv(parent);
   for (const key of Object.keys(parent).filter((name) => name !== 'PATH')) assert.equal(Object.hasOwn(env, key), false);
+});
+
+test('フィードバックのトークンはアプリにだけ渡し、共通の環境や推論サーバーには渡さない', () => {
+  const parent = { PATH: '/test-only/bin', INUI_FEEDBACK_TOKEN: 'fake-feedback-token', GH_TOKEN: 'fake-gh', GITHUB_TOKEN: 'fake-github' };
+  assert.deepEqual(appSecretEnv(parent), { INUI_FEEDBACK_TOKEN: 'fake-feedback-token' });
+  assert.equal(Object.hasOwn(serviceEnv(parent), 'INUI_FEEDBACK_TOKEN'), false);
+  // 未設定・空の値は渡さず、アプリはIssueを作らない。
+  assert.deepEqual(appSecretEnv({ PATH: '/test-only/bin' }), {});
+  assert.deepEqual(appSecretEnv({ INUI_FEEDBACK_TOKEN: '' }), {});
 });
 
 test('子へ渡すログレベルは許可値だけにし、不正な環境値を転送しない', () => {
