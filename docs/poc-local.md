@@ -67,7 +67,29 @@ make app-dev
 
 ## 外部サービスとの連携
 
-アプリは外部のサービスと連携しない。タスク画面のGitHubのIssue・PRの読み取りは2026-11-29に（[Issue #52](https://github.com/abi-yusuke-wada/inui/issues/52)）、Backlogの連携は2026-11-18に削除したため、`INUI_GITHUB_TOKEN`・`INUI_BACKLOG_SPACE`・`INUI_BACKLOG_API_KEY`を設定していても使わない。`make app-dev`・`app-smoke`は、これらの変数をアプリにも推論サーバーにも渡さない。
+アプリが外部のサービスと通信するのは、画面から送るフィードバックをGitHubのIssueにするとき（下記、トークンを設定した場合だけ）に限る（[ADR-0014](adr/0014-feedback-to-github-issues.md)）。タスク画面のGitHubのIssue・PRの読み取りは2026-11-29に（[Issue #52](https://github.com/abi-yusuke-wada/inui/issues/52)）、Backlogの連携は2026-11-18に削除したため、`INUI_GITHUB_TOKEN`・`INUI_BACKLOG_SPACE`・`INUI_BACKLOG_API_KEY`を設定していても使わない。`make app-dev`・`app-smoke`は、これらの変数をアプリにも推論サーバーにも渡さない。
+
+### フィードバック（任意）
+
+ヘッダーの「フィードバック」から件名と内容を書いて「Issueを作る」を押すと、このリポジトリ（公開）に`feedback`ラベル付きのIssueを作る（[Issue #58](https://github.com/abi-yusuke-wada/inui/issues/58)）。本文には、表示中の画面（Markdown表示・タスク・ホワイトボード・なし）と入口（自然言語UI・メニュー）を添え、Markdownの中身・タスクの件名・ボードの内容は送らない。送った内容は誰でも見られる。Issueを契機にした改修は、inuiの外の仕組みが担う。`feedback`ラベルはリポジトリに作成済み（2026-12-08）。
+
+Issueを作るのは、アプリの起動前に次の環境変数を設定した場合だけとする。未設定のときは、パネルで「送信先が設定されていません」と案内する。
+
+| 環境変数 | 内容 |
+| --- | --- |
+| `INUI_FEEDBACK_TOKEN` | GitHubのfine-grained token。Repository accessで`abi-yusuke-wada/inui`だけを選び、Repository permissionsのIssuesをRead and writeにする（Metadataは自動でRead-onlyになる） |
+
+```sh
+# 例: アプリを起動する端末だけで設定する（履歴に値を残さないよう、read -s で入力する）
+read -rs INUI_FEEDBACK_TOKEN && export INUI_FEEDBACK_TOKEN
+make app-dev
+```
+
+- `make app-dev`・`app-smoke`は、この変数をアプリのプロセスにだけ渡し、推論サーバーには渡さない。`make app-run`はシェルの環境をそのまま使う。
+- 値はログ・画面・応答に出さない。形式が正しくない場合は、起動時に`feedback_disabled`を記録し、Issueを作らない。
+- Claude Codeなどのエージェントを起動したシェルでは設定しない（エージェントのコマンドから値が見えるため）。
+- 起動済みのアプリは、起動したときの設定のまま再利用される。トークンを設定し直したら、アプリを停止してから起動し直す。
+- GitHubが10秒以内に応答しない場合や、応答を確かめられない場合は、Issueが作られていることがある。GitHubで確かめてから送り直す。
 
 ## タスクとMarkdownの確認
 
@@ -130,7 +152,7 @@ LOG_LEVEL=debug make app-dev
 
 入力文・人名・日付や金額・クエリ・任意URL・Host・認証ヘッダー・例外本文やstackは記録しない。未知の経路は`other`とし、許可した項目と値だけを出力する。ログ出力に失敗してもAPIの成功応答を失敗へ変えない。
 
-自然言語での画面選択に失敗した場合は、アプリの起動端末の`intent_request`行で`http_status`・`elapsed_ms`・`error_code`を確認する。504で約25000msかつ`timeout`ならコアの推論期限超過で、画面も時間超過の案内を表示する。503なら推論への接続や利用可能状態、502なら応答契約の確認が必要になる。タスク・ボードの保存や連携先の取得などの結果は`http_request`で追える。タスクのIDを含む経路は`/api/tasks/local/:id`、画面のチャンクは`/assets/*`として記録する。
+自然言語での画面選択に失敗した場合は、アプリの起動端末の`intent_request`行で`http_status`・`elapsed_ms`・`error_code`を確認する。504で約25000msかつ`timeout`ならコアの推論期限超過で、画面も時間超過の案内を表示する。503なら推論への接続や利用可能状態、502なら応答契約の確認が必要になる。タスク・ボードの保存やフィードバックの送信（`/api/feedback`。GitHubの失敗は`upstream_auth`・`upstream_unavailable`・`upstream_timeout`・`upstream_invalid`、未設定は`feedback_unconfigured`）の結果は`http_request`で追える。タスクのIDを含む経路は`/api/tasks/local/:id`、画面のチャンクは`/assets/*`として記録する。
 
 起動直後の判定の時間: 起動直後の初回だけ画面の判定が時間切れになり、2回目は成功するとの利用者報告があった（申請・予定比較を題材にしていたときと、2026-11-19にホワイトボードを開いたとき）。local-jevは起動時にwarm-upを行うが、短い英語の問いだけで、inuiと同じ形（日本語の入力と6候補）の判定は事前に行わない。
 

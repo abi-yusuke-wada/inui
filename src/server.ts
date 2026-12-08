@@ -4,6 +4,7 @@ import { TaskStore } from '@inui/feature-tasks/server';
 import { BoardStore } from '@inui/feature-whiteboard/server';
 import { createApp } from './api.ts';
 import { openAppDatabase } from './db.ts';
+import { readFeedbackToken } from './feedback.ts';
 import { APP_NAME, appPort, buildId, DEFAULT_DB_PATH } from './local-config.ts';
 import { createLogger, logLevel } from './logger.ts';
 import type { Logger } from './logger.ts';
@@ -32,8 +33,11 @@ async function start(logger: Logger, build: string): Promise<void> {
   }
   const { db } = opened;
   if (opened.applied.length > 0) logger.info('db_migrated');
+  // フィードバックのトークンは環境変数からだけ読み、値はログへ出さない。形式が正しくなければIssueを作らない。
+  const feedback = readFeedbackToken();
+  if (feedback.invalid) logger.warn('feedback_disabled', { error_code: 'invalid_config' });
   const app = createApp({
-    taskStore: new TaskStore(db), boardStore: new BoardStore(db), port, logger,
+    taskStore: new TaskStore(db), boardStore: new BoardStore(db), feedback: feedback.token === undefined ? {} : { token: feedback.token }, port, logger,
   });
   for (const [route, [filename, contentType]] of Object.entries(assets)) {
     app.get(route, async (c) => {
