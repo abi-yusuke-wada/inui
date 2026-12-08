@@ -7,6 +7,8 @@ import { createTaskRoutes } from '@inui/feature-tasks/server';
 import type { TaskStore } from '@inui/feature-tasks/server';
 import { createWhiteboardRoutes } from '@inui/feature-whiteboard/server';
 import type { BoardStore } from '@inui/feature-whiteboard/server';
+import { createFeedbackRoutes } from './feedback.ts';
+import type { FeedbackOptions } from './feedback.ts';
 import { appOrigin, DEFAULT_APP_PORT } from './local-config.ts';
 import { logRoute } from './logger.ts';
 import type { Logger } from './logger.ts';
@@ -22,6 +24,8 @@ interface AppOptions {
   taskStore: Pick<TaskStore, 'list' | 'add' | 'setDone' | 'setStatus' | 'remove'>;
   boardStore: Pick<BoardStore, 'list' | 'get' | 'create' | 'update' | 'remove'>;
   routeIntent?: (text: string) => Promise<unknown>;
+  /** フィードバックからIssueを作る設定（ADR-0014）。トークンがなければIssueを作らない。 */
+  feedback?: FeedbackOptions;
   port?: number;
   logger?: Logger;
 }
@@ -45,7 +49,7 @@ function checkedDecision(value: unknown): RoutingDecision {
 
 /** 同一オリジンのローカルAPIを、推論と保存を差し替え可能な形で作る。 */
 export function createApp({
-  taskStore, boardStore, routeIntent = createIntentRouter(), port = DEFAULT_APP_PORT, logger,
+  taskStore, boardStore, routeIntent = createIntentRouter(), feedback, port = DEFAULT_APP_PORT, logger,
 }: AppOptions) {
   const allowedHosts = [new URL(appOrigin(port)).host, `localhost:${port}`];
   const app = new Hono();
@@ -102,6 +106,7 @@ export function createApp({
 
   app.route('/api', createTaskRoutes({ store: taskStore }));
   app.route('/api', createWhiteboardRoutes({ store: boardStore }));
+  app.route('/api', createFeedbackRoutes(feedback));
 
   app.notFound((c) => c.json({ error: { code: 'not_found', message: '指定された操作はありません。' } }, 404));
   app.onError((error, c) => {

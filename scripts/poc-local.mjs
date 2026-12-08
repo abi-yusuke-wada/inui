@@ -47,7 +47,7 @@ export function dbOptions(env = process.env) {
   return { url, dir, keyDir };
 }
 
-/** 子プロセスには実行環境だけを渡し、認証用の変数は引き継がない（アプリは外部のサービスと連携しない）。DBサーバーの接続先と鍵の置き場所だけは渡す。 */
+/** 子プロセスには実行環境だけを渡し、認証用の変数は引き継がない（例外はappSecretEnvでアプリにだけ渡すもの）。DBサーバーの接続先と鍵の置き場所は渡す。 */
 export function serviceEnv(parent = process.env, port, { dbUrl: url, dbKeyDir } = {}) {
   const selectedPort = appPort(port === undefined ? parent : { INUI_POC_PORT: String(port) });
   const env = {};
@@ -62,6 +62,16 @@ export function serviceEnv(parent = process.env, port, { dbUrl: url, dbKeyDir } 
     HF_HUB_OFFLINE: '1', TRANSFORMERS_OFFLINE: '1', HF_HUB_DISABLE_IMPLICIT_TOKEN: '1',
     OMP_NUM_THREADS: '4', MKL_NUM_THREADS: '4', OPENBLAS_NUM_THREADS: '4',
   };
+}
+
+/** フィードバックからIssueを作るトークン（ADR-0014）。アプリの子プロセスにだけ渡し、推論サーバー・DBサーバーには渡さない。 */
+export const APP_SECRET_KEYS = ['INUI_FEEDBACK_TOKEN'];
+
+/** アプリにだけ渡す認証用の変数。空の値は渡さない（アプリはIssueを作らない）。 */
+export function appSecretEnv(parent = process.env) {
+  const env = {};
+  for (const key of APP_SECRET_KEYS) if (typeof parent[key] === 'string' && parent[key] !== '') env[key] = parent[key];
+  return env;
 }
 
 const OTHER_BUILD = 'アプリのポートでは、別のビルド（別のブランチやworktree）のアプリが起動しています。そのアプリを停止してから起動し直してください。';
@@ -177,7 +187,9 @@ export function launchService(service, port, db = {}) {
       : ['serve', '--model', LOCAL_MODEL, '--host', '127.0.0.1', '--port', '8765'];
   }
   const grouped = process.platform !== 'win32';
-  const env = serviceEnv(process.env, port, service === 'app' ? { dbUrl: db.url, dbKeyDir: db.keyDir } : {});
+  const env = service === 'app'
+    ? { ...serviceEnv(process.env, port, { dbUrl: db.url, dbKeyDir: db.keyDir }), ...appSecretEnv(process.env) }
+    : serviceEnv(process.env, port);
   const child = spawn(command, args, { cwd: ROOT, env, stdio: 'inherit', detached: grouped });
   let stopping = false;
   let closed = false;

@@ -116,6 +116,7 @@ inuiでCodex CLIとClaude Codeを使うときの権限設定・起動方法・�
 | 認証情報 | 配置 | 対策 | 状態 |
 | --- | --- | --- | --- |
 | GitHubのトークン（`gho_`、`repo`・`workflow`・`gist`・`read:org`） | `~/.config/gh` | 両CLIで読み取り拒否。Claudeの `gh` は拒否ルールで制限（2026-11-28から承認なし） | 強制（Claude・Codexの `inui-readonly` で確認済み、`inui-dev` は未検証） |
+| フィードバックのトークン（`INUI_FEEDBACK_TOKEN`、このリポジトリのIssueの書き込みだけ。ADR-0014） | アプリを起動するシェルの環境変数 | `make app-dev`・`app-smoke` はアプリの子プロセスにだけ渡す。CLIを起動したシェルで設定するとサンドボックス内のコマンドからも見えるため、アプリを起動する端末だけで設定する。`sandbox.credentials.envVars` には加えていない | 指示 |
 | AWS | `~/.aws`（空のディレクトリ） | 両CLIで拒否 | 強制（Codexは未検証） |
 | GnuPG | `~/.gnupg` | 両CLIで拒否 | 強制（Claude・Codexの `inui-readonly` で確認済み、`inui-dev` は未検証） |
 | CLI自身の認証 | `~/.claude/.credentials.json`・`~/.codex/auth.json` | 両CLIのサンドボックスで拒否 | 強制（Claudeは両方、Codexの `inui-readonly` は `~/.codex/auth.json` で確認済み。`inui-dev` は未検証） |
