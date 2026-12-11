@@ -1,0 +1,182 @@
+import assert from 'node:assert/strict';
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import type { TestContext } from 'node:test';
+import { TaskStore } from '@inui/feature-tasks/store';
+import { BoardStore } from '@inui/feature-whiteboard/store';
+import { restoreBackup, writeBackup } from '../src/db-backup.ts';
+import { configuredDatabase, copyData, openAppDatabase } from '../src/db.ts';
+
+function temporaryDirectory(t: TestContext) {
+  const directory = mkdtempSync(join(tmpdir(), 'inui-backup-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+/** 自分のタスク2件とボード1枚を保存したDBのファイルを作る。 */
+async function filledDatabase(path: string) {
+  const { db } = await openAppDatabase(path);
+  try {
+    const tasks = new TaskStore(db);
+    const first = await tasks.add('ADRを書く');
+    await tasks.add('レビューする');
+    await tasks.setStatus(first.id, 'doing');
+    const boards = new BoardStore(db);
+    const board = await boards.create('認証の流れ');
+    await boards.update(board.id, { scene: { elements: [{ id: 'e1', type: 'rectangle' }], files: {}, appState: { viewBackgroundColor: '#fff' } } });
+  } finally { await db.close(); }
+}
+
+async function snapshot(path: string) {
+  const { db } = await openAppDatabase(path);
+  try {
+    return {
+      tasks: (await db.query('SELECT * FROM local_tasks ORDER BY id')).map((row) => ({ ...row })),
+      boards: (await db.query('SELECT * FROM whiteboards ORDER BY id')).map((row) => ({ ...row })),
+    };
+  } finally { await db.close(); }
+}
+
+test('接続先の指定がなければ、このチェックアウトのファイルを使い、指定があればサーバーを使う', () => {
+  assert.ok('path' in configuredDatabase({}));
+  assert.deepEqual(configuredDatabase({ INUI_DB_URL: 'http://127.0.0.1:8767' }), { url: 'http://127.0.0.1:8767' });
+  assert.throws(() => configuredDatabase({ INUI_DB_URL: 'https://example.com' }));
+});
+
+test('バックアップは業務データの行をそのまま新しいファイルへ写し、同じ名前のファイルは上書きしない', async (t) => {
+  const directory = temporaryDirectory(t);
+  const source = join(directory, 'app.sqlite');
+  await filledDatabase(source);
+  const now = new Date('2026-11-30T01:02:03.456Z');
+  const { path, counts } = await writeBackup({ path: source }, join(directory, 'backups'), now);
+  assert.equal(path, join(directory, 'backups', 'app-20261130T010203Z.sqlite'));
+  assert.deepEqual(counts, { local_tasks: 2, whiteboards: 1 });
+  assert.deepEqual(await snapshot(path), await snapshot(source));
+  const published = readFileSync(path);
+  await assert.rejects(writeBackup({ path: source }, join(directory, 'backups'), now), /同じ名前のバックアップ/);
+  // 先にあったバックアップは変わらず、一時的なファイルも残らない。
+  assert.deepEqual(readFileSync(path), published);
+  assert.deepEqual(readdirSync(join(directory, 'backups')), ['app-20261130T010203Z.sqlite']);
+});
+
+test('写す途中で失敗したバックアップは、正式な名前でも一時的な名前でも残さない', async (t) => {
+  const directory = temporaryDirectory(t);
+  const source = join(directory, 'app.sqlite');
+  await filledDatabase(source);
+  // 写す元のボードの表を壊し、タスクを写した後の読み込みで失敗させる。
+  const { db } = await openAppDatabase(source);
+  await db.run('DROP TABLE whiteboards');
+  await db.close();
+  const backups = join(directory, 'backups');
+  mkdirSync(backups);
+  await assert.rejects(writeBackup({ path: source }, backups, new Date('2026-11-30T00:00:00Z')));
+  assert.deepEqual(readdirSync(backups), []);
+});
+
+test('戻すときは、接続先の業務データをバックアップの内容に置き換え、バックアップのファイルは変えない', async (t) => {
+  const directory = temporaryDirectory(t);
+  const source = join(directory, 'app.sqlite');
+  await filledDatabase(source);
+  const { path } = await writeBackup({ path: source }, directory, new Date('2026-11-30T00:00:00Z'));
+  const before = await snapshot(path);
+  // 戻す先には、バックアップにない別のデータがある。
+  const target = join(directory, 'other.sqlite');
+  const { db } = await openAppDatabase(target);
+  await new TaskStore(db).add('消えるはずのタスク');
+  await db.close();
+  assert.deepEqual(await restoreBackup(path, { path: target }), { local_tasks: 2, whiteboards: 1 });
+  assert.deepEqual(await snapshot(target), before);
+  assert.deepEqual(await snapshot(path), before);
+  // DBサーバーへ切り替える前のファイル（.local-poc/app.sqlite）からも、同じ方法で写せる。
+  const fresh = join(directory, 'fresh.sqlite');
+  assert.deepEqual(await restoreBackup(source, { path: fresh }), { local_tasks: 2, whiteboards: 1 });
+  assert.deepEqual(await snapshot(fresh), await snapshot(source));
+});
+
+test('看板の列がない以前の版のファイルから戻しても、完了したタスクは完了のまま写り、元のファイルは変えない', async (t) => {
+  const directory = temporaryDirectory(t);
+  // マイグレーションの仕組みより前の版の app.sqlite（statusの列も、適用の記録もない）。
+  const legacy = join(directory, 'legacy.sqlite');
+  const old = new DatabaseSync(legacy);
+  old.exec(`CREATE TABLE local_tasks (id TEXT PRIMARY KEY, title TEXT NOT NULL, done INTEGER NOT NULL, created_at TEXT NOT NULL) STRICT;
+    INSERT INTO local_tasks VALUES ('00000000-0000-4000-8000-000000000001', '終わった作業', 1, '2026-11-01T00:00:00.000Z'),
+      ('00000000-0000-4000-8000-000000000002', 'まだの作業', 0, '2026-11-02T00:00:00.000Z');`);
+  old.close();
+  const original = readFileSync(legacy);
+  const target = join(directory, 'app.sqlite');
+  assert.deepEqual(await restoreBackup(legacy, { path: target }), { local_tasks: 2, whiteboards: 0 });
+  const { db } = await openAppDatabase(target);
+  const tasks = await new TaskStore(db).list();
+  await db.close();
+  assert.deepEqual(tasks.map((task) => [task.title, task.status, task.done]).sort(),
+    [['まだの作業', 'todo', false], ['終わった作業', 'done', true]]);
+  assert.deepEqual(readFileSync(legacy), original);
+});
+
+test('写す途中で失敗したら、写し先は元のまま残る', async (t) => {
+  const directory = temporaryDirectory(t);
+  const source = join(directory, 'app.sqlite');
+  await filledDatabase(source);
+  const target = join(directory, 'target.sqlite');
+  const { db: kept } = await openAppDatabase(target);
+  await new TaskStore(kept).add('残るはずのタスク');
+  const { db: from } = await openAppDatabase(source);
+  // 写す元の行に、写し先の表にない列がある（壊れたバックアップを想定）。
+  await from.run('ALTER TABLE whiteboards ADD COLUMN unknown_column TEXT');
+  await assert.rejects(copyData(from, kept));
+  assert.deepEqual((await kept.query('SELECT title FROM local_tasks')).map((row) => row.title), ['残るはずのタスク']);
+  await from.close();
+  await kept.close();
+});
+
+test('ないファイルやDBでないファイルからは戻さず、接続先を変えない', async (t) => {
+  const directory = temporaryDirectory(t);
+  const target = join(directory, 'app.sqlite');
+  await filledDatabase(target);
+  const before = await snapshot(target);
+  await assert.rejects(restoreBackup(join(directory, 'missing.sqlite'), { path: target }), /見つかりません/);
+  const notDatabase = join(directory, 'note.txt');
+  writeFileSync(notDatabase, 'DBではないファイル');
+  await assert.rejects(restoreBackup(notDatabase, { path: target }));
+  assert.deepEqual(await snapshot(target), before);
+});
+
+test('業務データの表がないファイル（空のファイルや別のSQLiteのDB）からは戻さず、正規の0件のバックアップは受け付ける', async (t) => {
+  const directory = temporaryDirectory(t);
+  const target = join(directory, 'app.sqlite');
+  await filledDatabase(target);
+  const before = await snapshot(target);
+  // 0バイトのファイルは、SQLiteでは空のDBとして開ける。マイグレーションで表を補うと、接続先を空にしてしまう。
+  const empty = join(directory, 'empty.sqlite');
+  writeFileSync(empty, '');
+  await assert.rejects(restoreBackup(empty, { path: target }), /タスクとボードの表がありません/);
+  assert.equal(readFileSync(empty).length, 0);
+  const other = join(directory, 'other.sqlite');
+  const db = new DatabaseSync(other);
+  db.exec('CREATE TABLE notes (body TEXT)');
+  db.close();
+  await assert.rejects(restoreBackup(other, { path: target }), /タスクとボードの表がありません/);
+  assert.deepEqual(await snapshot(target), before);
+  // 表はあるが行のないバックアップは正規のもので、接続先を空にする。
+  const blank = join(directory, 'blank.sqlite');
+  await (await openAppDatabase(blank)).db.close();
+  assert.deepEqual(await restoreBackup(blank, { path: target }), { local_tasks: 0, whiteboards: 0 });
+  assert.deepEqual(await snapshot(target), { tasks: [], boards: [] });
+});
+
+test('同じ名前でも列の形が違う業務の表を含むファイルからは戻さず、接続先を変えない', async (t) => {
+  const directory = temporaryDirectory(t);
+  const target = join(directory, 'app.sqlite');
+  await filledDatabase(target);
+  const before = await snapshot(target);
+  // 別のアプリのDB等。マイグレーション（CREATE TABLE IF NOT EXISTS）では表の形は変わらず、行が0件だと、写すと接続先を空にしてしまう。
+  const other = join(directory, 'other-whiteboards.sqlite');
+  const db = new DatabaseSync(other);
+  db.exec('CREATE TABLE whiteboards (id INTEGER PRIMARY KEY, title TEXT)');
+  db.close();
+  await assert.rejects(restoreBackup(other, { path: target }), /表の形が/);
+  assert.deepEqual(await snapshot(target), before);
+});

@@ -69,7 +69,10 @@ direnvを使わない場合は `nix develop` で開発環境に入ります。
 | `make app-model-check` | キャッシュ済み実NLIで6候補・20入力を検証する（HTTP・外部通信なし） |
 | `make app-probe` | 起動中のPoCを20入力でHTTP検証する。タスク・ボードの保存はしない |
 | `make app-diagnose` | アプリとlocal-jevへの接続を個別に確認する。応答本文や秘密情報は表示しない |
-| `make app-reset` | アプリ停止後、ローカルの自分のタスクとホワイトボードを空に戻す |
+| `make app-reset` | 自分のタスクとホワイトボードを空に戻す（本体ではDBサーバーの起動中に実行する） |
+| `make db-serve` | 普段使いのデータを保存するDBサーバー（sqld）を起動する。`make app-dev`は自動で起動するため、`make app-run`を使うときに使う |
+| `make db-backup` | 自分のタスクとホワイトボードを`.local-poc/backups/`へ書き出す |
+| `make db-restore` | `FILE=`に指定したバックアップで、自分のタスクとホワイトボードを置き換える |
 | `make jev-check` | JEV接続プローブのオフラインテストを実行する |
 | `make jev-probe` | 旧検証用の自動選択。APIキーありは公式Jev（従量課金）、なしはローカルNLIへ接続する。現PoCの評価は`make app-probe`を使う |
 | `make jev-probe-dry-run` | 将来検証用の公式Jevリクエストを固定13入力で表示する（通信なし） |
@@ -89,7 +92,7 @@ Issue #16の分類条件は、固定13入力で正常9/9件・対象外と曖昧
 
 過去の多言語NLI比較は正常7/9件・異常0/4件でした。今回の改善ではモデルを変更していません。固定13入力を見ながら調整した結果であり、日本語全般の精度を保証するものではありません。質問・応答契約と再現手順は [接続検証の説明](docs/jev-connection-check.md) を参照してください。
 
-ローカルPoCの起動・保存・旧形式での操作は[実行手順](docs/poc-local.md)を参照してください。自然言語UIと`/legacy`は同じ業務UI・API・データを使います。ローカルSQLiteによる保存であり、Turso・GitHub認証・AWSへの配置は未実装です。
+ローカルPoCの起動・保存・旧形式での操作は[実行手順](docs/poc-local.md)を参照してください。自然言語UIと`/legacy`は同じ業務UI・API・データを使います。保存先は、本体のチェックアウトではローカルのlibSQLサーバー（sqld）、worktreeではそのチェックアウトのSQLiteファイルです（[ADR-0013](docs/adr/0013-local-libsql-server.md)）。Turso Cloud・GitHub認証・AWSへの配置は未実装です。
 
 入口（BFF・自然言語UI・旧形式のメニュー）はルートの`src/`、業務機能（業務API・画面・その機能の依存）は`packages/features/<機能>`、独立したIntent判定は`packages/core/`に置きます。入口・実行スクリプトのテストは`tests/`、コアと業務機能のテストは各パッケージの`tests/`に置きます。ビルド結果は`dist/`、タスクのDB・診断結果・依存キャッシュは`.local-poc/`に作られ、どちらもGitの管理対象外です。
 

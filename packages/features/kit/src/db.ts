@@ -2,6 +2,9 @@ import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import type { SQLOutputValue, StatementSync } from 'node:sqlite';
+// ネイティブのバイナリを読み込まない、純粋なJSの入口（HTTPで接続する）を使う（ADR-0013）。
+import { createClient } from '@libsql/client/http';
+import type { ResultSet, Value } from '@libsql/client/http';
 
 /** SQLへ渡す値と、受け取る値。ローカルのSQLiteとTurso（libSQL）の両方で扱える型に限る。 */
 export type SqlValue = null | number | bigint | string | Uint8Array;
@@ -53,12 +56,28 @@ function skipSpaceAndComments(sql: string, from = 0): number {
 }
 
 /**
+ * 最初の文が始まる位置を返す。空白・コメントに加えて、先頭の空の文（「;」）も読み飛ばす。
+ * SQLiteもsqldも先頭の空の文を読み飛ばして次の文を実行するため、「; COMMIT」のような文で
+ * トランザクションの区切りの検査をすり抜けさせない。
+ */
+function statementStart(sql: string): number {
+  let index = skipSpaceAndComments(sql);
+  while (sql.charAt(index) === ';') index = skipSpaceAndComments(sql, index + 1);
+  return index;
+}
+
+/** トランザクションの開始・確定・取り消しの文か。 */
+function isTransactionControl(sql: string): boolean {
+  return TRANSACTION_CONTROL.test(sql.slice(statementStart(sql)));
+}
+
+/**
  * 1つの文だけを準備する。node:sqliteは最初の文だけを準備し、2つ目以降を黙って捨てるため、
  * 残りがあれば失敗させる（Tursoへの要求も1要素1文になる）。トランザクションの区切りはbatchだけが行い、
  * 文の中で確定・取り消しをさせない（途中で確定されると、まとめて確定する約束が守れないため）。
  */
 function prepareOne(db: DatabaseSync, sql: string): StatementSync {
-  if (TRANSACTION_CONTROL.test(sql.slice(skipSpaceAndComments(sql)))) {
+  if (isTransactionControl(sql)) {
     throw new Error('トランザクションの開始・確定・取り消しはbatchに任せてください。');
   }
   const statement = db.prepare(sql);
@@ -70,13 +89,17 @@ function prepareOne(db: DatabaseSync, sql: string): StatementSync {
   return statement;
 }
 
+/** 64ビットの整数のうち、安全な範囲のものは従来どおりnumberにする。 */
+function readInteger(value: bigint): number | bigint {
+  return value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER) ? Number(value) : value;
+}
+
 /** 64ビットの整数も読めるようにし、安全な範囲のものは従来どおりnumberにする。 */
 function toRow(row: Record<string, SQLOutputValue>): Row {
   // 列名が __proto__ でも、プロトタイプを書き換えないようにする。
   const result: Row = Object.create(null);
   for (const [key, value] of Object.entries(row)) {
-    result[key] = typeof value === 'bigint' && value >= BigInt(Number.MIN_SAFE_INTEGER) && value <= BigInt(Number.MAX_SAFE_INTEGER)
-      ? Number(value) : value;
+    result[key] = typeof value === 'bigint' ? readInteger(value) : value;
   }
   return result;
 }
@@ -112,6 +135,56 @@ export function openLocalDatabase(path: string): Database {
     },
     async close() {
       db.close();
+    },
+  };
+}
+
+/** トランザクションの区切りはbatchだけが行う（ローカルの実装と同じ約束）。 */
+function checkNotTransactionControl(sql: string): void {
+  if (isTransactionControl(sql)) {
+    throw new Error('トランザクションの開始・確定・取り消しはbatchに任せてください。');
+  }
+}
+
+/** サーバーの値を、ローカルの実装と同じ型（安全な範囲の整数はnumber、BLOBはUint8Array）にそろえる。 */
+function fromServer(value: Value): SqlValue {
+  if (typeof value === 'bigint') return readInteger(value);
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  return value;
+}
+
+function serverRows(result: ResultSet): Row[] {
+  return result.rows.map((row) => {
+    // 列名が __proto__ でも、プロトタイプを書き換えないようにする。
+    const output: Row = Object.create(null);
+    result.columns.forEach((column, index) => { output[column] = fromServer(row[index] as Value); });
+    return output;
+  });
+}
+
+/**
+ * libSQLのサーバー（ローカルのsqld。将来はTurso Cloud）にHTTPで接続する（ADR-0013）。
+ * 整数は64ビットのまま受け取り、ローカルの実装と同じく安全な範囲のものだけnumberにする。
+ * 1回に1文だけという約束はサーバーが確かめ（複数の文は失敗する）、batchは1つのトランザクション（BEGIN IMMEDIATE相当）で送る。
+ * サーバーが認証を求める場合は、トークン（JWT）を渡す（ローカルのsqldも、Turso Cloudも同じ形）。
+ */
+export function openRemoteDatabase(url: string, { authToken }: { authToken?: string } = {}): Database {
+  const client = createClient({ url, intMode: 'bigint', ...(authToken ? { authToken } : {}) });
+  return {
+    async query(sql, args = []) {
+      checkNotTransactionControl(sql);
+      return serverRows(await client.execute({ sql, args: [...args] }));
+    },
+    async run(sql, args = []) {
+      checkNotTransactionControl(sql);
+      return { changes: (await client.execute({ sql, args: [...args] })).rowsAffected };
+    },
+    async batch(statements) {
+      for (const { sql } of statements) checkNotTransactionControl(sql);
+      await client.batch(statements.map(({ sql, args = [] }) => ({ sql, args: [...args] })), 'write');
+    },
+    async close() {
+      client.close();
     },
   };
 }

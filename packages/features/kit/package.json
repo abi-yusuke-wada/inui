@@ -9,6 +9,9 @@
     "./web": "./src/web.ts",
     "./react": "./src/react.tsx"
   },
+  "dependencies": {
+    "@libsql/client": "0.18.0"
+  },
   "peerDependencies": {
     "hono": "4.13.17",
     "react": "19.3.1"
