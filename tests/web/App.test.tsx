@@ -582,6 +582,99 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
       });
     });
 
+    await suite.test('ヘッダーのフィードバックから件名と内容を1回だけ送り、作ったIssueへのリンクを出す（添えるのは画面と入口だけ）', async () => {
+      const posted: unknown[] = [];
+      let resolvePost: (() => void) | undefined;
+      const fetchImpl: typeof fetch = async (input, options) => {
+        const url = new URL(String(input), 'http://localhost');
+        if (url.pathname === '/api/tasks/local') return response({ tasks: [] });
+        if (url.pathname === '/api/feedback' && options?.method === 'POST') {
+          posted.push(JSON.parse(String(options.body)));
+          await new Promise<void>((resolve) => { resolvePost = resolve; });
+          return response({ issue: { number: 59, url: 'https://github.com/abi-yusuke-wada/inui/issues/59' } }, 201);
+        }
+        if (url.pathname === '/api/feedback') return response({ configured: true });
+        throw new Error('想定外のAPI: ' + url.pathname);
+      };
+      await withApp('/legacy', fetchImpl, async () => {
+        await click('仕事');
+        await click('タスク');
+        await waitFor(() => heading('自分のタスク'), 'タスク画面が開きませんでした。');
+        await click('フィードバック');
+        await waitFor(() => heading('フィードバック'), 'フィードバックのパネルが開きませんでした。');
+        assert.equal(document.activeElement, field('件名'));
+        assert.match(document.body.textContent ?? '', /送った内容は誰でも見られます/);
+        assert.match(document.body.textContent ?? '', /表示中の画面（タスク）、入口（メニュー（旧形式））/);
+        assert.equal(button('Issueを作る').disabled, true);
+        await change('件名', ' 列の移動が遅い ');
+        await change('内容', '看板で列を移すと、表示が変わるまで時間がかかる。');
+        const form = field('件名').closest('form');
+        assert.ok(form);
+        await react.act(async () => {
+          form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+          form.dispatchEvent(new dom.window.Event('submit', { bubbles: true, cancelable: true }));
+        });
+        await waitFor(() => resolvePost !== undefined, 'フィードバックを送りませんでした。');
+        assert.equal(button('送信しています…').disabled, true);
+        await react.act(async () => resolvePost?.());
+        await waitFor(() => document.body.textContent?.includes('Issue #59 を作りました。') === true, '作ったIssueを案内しませんでした。');
+        assert.deepEqual(posted, [
+          { title: '列の移動が遅い', body: '看板で列を移すと、表示が変わるまで時間がかかる。', screen: 'task_board', entry: 'legacy' },
+        ]);
+        const link = [...document.querySelectorAll('a')].find((node) => visibleText(node) === 'GitHubで開く');
+        assert.equal(link?.getAttribute('href'), 'https://github.com/abi-yusuke-wada/inui/issues/59');
+        assert.equal(link?.getAttribute('rel'), 'noreferrer');
+        assert.equal(field('件名').value, '');
+        assert.equal(field('内容').value, '');
+        // Escで閉じ、フォーカスをヘッダーのボタンへ戻す。
+        await react.act(async () => {
+          field('件名').dispatchEvent(new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+        });
+        assert.equal(heading('フィードバック'), false);
+        assert.equal(document.activeElement, button('フィードバック'));
+      });
+    });
+
+    await suite.test('送信先が未設定なら書く前に案内し、GitHubの失敗では入力を残し、閉じても書きかけを保って再試行できる', async () => {
+      let configured = false;
+      let posts = 0;
+      const fetchImpl: typeof fetch = async (input, options) => {
+        const url = new URL(String(input), 'http://localhost');
+        if (url.pathname === '/api/feedback' && options?.method === 'POST') {
+          posts++;
+          return new Response(JSON.stringify({ error: { code: 'upstream_auth', message: 'test-only' } }), {
+            status: 502, headers: { 'Content-Type': 'application/json', 'X-Error-Code': 'upstream_auth' },
+          });
+        }
+        if (url.pathname === '/api/feedback') return response({ configured });
+        throw new Error('想定外のAPI: ' + url.pathname);
+      };
+      await withApp('/', fetchImpl, async () => {
+        await click('フィードバック');
+        await waitFor(() => document.body.textContent?.includes('送信先が設定されていません。') === true, '未設定を案内しませんでした。');
+        assert.match(document.body.textContent ?? '', /表示中の画面（なし）、入口（自然言語UI）/);
+        await change('件名', 'ボードの保存');
+        await change('内容', '保存ボタンが見つけにくい。');
+        assert.equal(button('Issueを作る').disabled, true);
+      });
+      configured = true;
+      await withApp('/', fetchImpl, async () => {
+        await click('フィードバック');
+        await change('件名', 'ボードの保存');
+        await change('内容', '保存ボタンが見つけにくい。');
+        await click('Issueを作る');
+        await waitFor(() => document.body.textContent?.includes('GitHubで認証できませんでした。') === true, '失敗を案内しませんでした。');
+        assert.equal(field('件名').value, 'ボードの保存');
+        assert.equal(field('内容').value, '保存ボタンが見つけにくい。');
+        await click('閉じる');
+        assert.equal(heading('フィードバック'), false);
+        await click('フィードバック');
+        assert.equal(field('件名').value, 'ボードの保存');
+        await click('Issueを作る');
+        await waitFor(() => posts === 2, 'もう一度送れませんでした。');
+      });
+    });
+
     await suite.test('旧形式のメニューで対象外の機能を選ぶと、NLIを呼ばずに案内する', async () => {
       let calls = 0;
       await withApp('/legacy', async () => { calls++; throw new Error('呼びません'); }, async () => {

@@ -3,6 +3,7 @@ import type { ReactNode } from 'react';
 import { Feedback, Loading, useLatestRequest } from '@inui/feature-kit/react';
 import { errorMessage, fetchJson, parseDecision } from './api.ts';
 import type { Notice, Screen } from './api.ts';
+import { FeedbackPanel } from './FeedbackPanel.tsx';
 
 // 業務画面は機能パッケージから必要になったときだけ読み込み、入口の画面へ依存を持ち込まない。
 const MarkdownViewer = lazy(() => import('@inui/feature-markdown/web'));
@@ -76,9 +77,11 @@ export function App() {
   // 最初に業務画面を開いた後は、入力欄を右下のパネルへしまい、業務画面に画面全体を使わせる。
   const [docked, setDocked] = useState(false);
   const [panelOpen, setPanelOpen] = useState(false);
+  const [feedbackOpen, setFeedbackOpen] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
+  const feedbackToggle = useRef<HTMLButtonElement>(null);
   const resultRegion = useRef<HTMLElement>(null);
   const instance = useRef(0);
   const entryId = useRef(0);
@@ -157,6 +160,11 @@ export function App() {
     toggle.current?.focus();
   }
 
+  function closeFeedback() {
+    setFeedbackOpen(false);
+    feedbackToggle.current?.focus();
+  }
+
   function resetMenu() {
     if (!confirmLeave()) return;
     routeRequest.cancel();
@@ -219,7 +227,15 @@ export function App() {
           setHelpOpen(!helpOpen);
           if (docked && !helpOpen) setPanelOpen(true);
         }}>使い方</button>}
+      {/* 気づいたことは、どの画面からでもIssueとして送れる（ADR-0014）。 */}
+      <button ref={feedbackToggle} className="header-link header-link-next" type="button" aria-expanded={feedbackOpen}
+        aria-controls="feedback-panel" onClick={() => { if (feedbackOpen) closeFeedback(); else setFeedbackOpen(true); }}>
+        フィードバック
+      </button>
     </header>
+    <FeedbackPanel open={feedbackOpen} screen={view.kind === 'screen' ? view.screen : null}
+      screenLabel={view.kind === 'screen' ? SCREEN_LABELS[view.screen] : null} entry={legacy ? 'legacy' : 'intent'}
+      onClose={closeFeedback} />
 
     <main id="main-content">
       {!legacy && !docked && <section className={'composer' + (entries.length === 0 ? ' composer-intro' : '')} aria-label="用件を入力">
