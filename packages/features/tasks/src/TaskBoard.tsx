@@ -12,7 +12,7 @@ const COLUMNS: { status: TaskStatus; label: string }[] = [
 export default function TaskBoard() {
   return <div className="panel task-panel">
     <div className="panel-heading"><p className="eyebrow">TASKS</p><h2>タスク</h2>
-      <p>自分のタスクを、To do・Doing・Doneの看板で確認できます。</p></div>
+      <p>自分のタスクを、Kanban（To do・Doing・Done）で確認できます。</p></div>
     <LocalTasks />
   </div>;
 }
