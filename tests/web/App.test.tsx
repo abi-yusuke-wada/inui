@@ -522,13 +522,15 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
       const toggle = () => document.querySelector<HTMLButtonElement>('.chat-toggle');
       const entries = () => [...document.querySelectorAll('.chat-entry')].map(visibleText);
       await withApp('/', fetchImpl, async () => {
-        // 最初は入力欄を画面の中央に出し、右下のボタンはまだ出さない。
-        assert.equal(heading('今日は、何をしますか？'), true);
+        // 最初は入力欄を画面の中央に出し、右下のボタンはまだ出さない。入力欄の上に見出しや説明は出さない。
+        assert.equal(heading('自然言語入力'), true);
+        assert.equal(document.querySelector('h1')?.classList.contains('visually-hidden'), true);
+        assert.equal(document.body.textContent?.includes('YOUR INTENT'), false);
+        assert.equal(document.body.textContent?.includes('したいことから、画面へ'), false);
         assert.equal(toggle(), null);
         await change('したいこと', '開いて');
         await click('画面を開く');
         await waitFor(() => heading('もう少し詳しく教えてください'), '曖昧な入力の案内を表示しませんでした。');
-        assert.equal(heading('ほかに、したいことはありますか？'), true);
         assert.equal(field('したいこと').value, '', '送信した文は入力欄から消して履歴に残す');
         await change('したいこと', '自分のタスクを確認したい');
         await click('画面を開く');

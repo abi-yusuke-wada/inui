@@ -219,7 +219,7 @@ export function App() {
     <a className="skip-link" href="#main-content">本文へ移動</a>
     <header className="site-header">
       <a className="wordmark" href="/" aria-label="inui ホーム">inui<span className="wordmark-dot">.</span></a>
-      <span className="header-caption">{legacy ? 'メニューから探す' : 'したいことから、画面へ'}</span>
+      {legacy && <span className="header-caption">メニューから探す</span>}
       {legacy && view.kind === 'screen' && <button className="header-link" type="button" onClick={resetMenu}>← メニューに戻る</button>}
       {legacy
         ? <a className={'header-link' + (view.kind === 'screen' ? ' header-link-next' : '')} href="/">自然言語入力へ</a>
@@ -238,13 +238,11 @@ export function App() {
       onClose={closeFeedback} />
 
     <main id="main-content">
+      {/* 入力欄の上には見出しや説明を出さない。見出しは読み上げ用にだけ置く。 */}
+      {!legacy && <h1 className="visually-hidden">自然言語入力</h1>}
       {!legacy && !docked && <section className={'composer' + (entries.length === 0 ? ' composer-intro' : '')} aria-label="用件を入力">
-        <p className="eyebrow">YOUR INTENT, YOUR UI</p>
-        <h1>{entries.length === 0 ? '今日は、何をしますか？' : 'ほかに、したいことはありますか？'}</h1>
-        <p className="intro-copy">用件をひとことで。必要な画面を開きます。</p>
         {conversation}
       </section>}
-      {!legacy && docked && <h1 className="visually-hidden">したいことから、画面へ</h1>}
       {!legacy && docked && view.kind === 'empty' && <div className="workspace-empty">
         <p>{routing ? '入力を確認しています…' : '右下のボタンから、したいことを入力してください。'}</p>
       </div>}
