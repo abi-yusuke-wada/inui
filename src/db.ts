@@ -2,6 +2,7 @@ import { migrate, openLocalDatabase, openRemoteDatabase } from '@inui/feature-ki
 import type { Database, Migration, Statement } from '@inui/feature-kit/db';
 import { taskMigrations } from '@inui/feature-tasks/store';
 import { boardMigrations } from '@inui/feature-whiteboard/store';
+import { historyMigrations } from './history.ts';
 import { databaseToken } from './db-auth.ts';
 import { dbUrl, DEFAULT_DB_PATH } from './local-config.ts';
 
@@ -9,13 +10,14 @@ import { dbUrl, DEFAULT_DB_PATH } from './local-config.ts';
  * 業務機能の表のマイグレーション。機能の中の順序は保ち、機能の間で表を参照し合わない。
  * 機能を外すときは、ここから外す（作られた表とデータは残る）。
  */
-export const MIGRATIONS: readonly Migration[] = [...taskMigrations, ...boardMigrations];
+export const MIGRATIONS: readonly Migration[] = [...taskMigrations, ...boardMigrations, ...historyMigrations];
 
 /**
  * 業務データの表。バックアップと戻すときに、この表の行だけを写す。
  * マイグレーションの記録は写さず、写す先で適用する。表を足したときは、ここにも足す。
+ * やり取りの履歴（chat_history）も含める。履歴の表がない以前の版のバックアップから戻すと、履歴は空になる。
  */
-export const DATA_TABLES = ['local_tasks', 'whiteboards'] as const;
+export const DATA_TABLES = ['local_tasks', 'whiteboards', 'chat_history'] as const;
 
 /** 接続先。ローカルのSQLiteファイルか、libSQLのサーバー（ADR-0013。認証のトークンを付ける）。 */
 export type DatabaseTarget = { path: string } | { url: string; authToken?: string };

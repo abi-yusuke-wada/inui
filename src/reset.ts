@@ -1,6 +1,7 @@
 import { TaskStore } from '@inui/feature-tasks/store';
 import { BoardStore } from '@inui/feature-whiteboard/store';
 import { configuredDatabase, openAppDatabase } from './db.ts';
+import { HistoryStore } from './history.ts';
 import { createLogger, logLevel } from './logger.ts';
 
 const logger = createLogger({ level: logLevel(process.env.LOG_LEVEL) });
@@ -12,6 +13,7 @@ try {
   try {
     await new TaskStore(db).reset();
     await new BoardStore(db).reset();
+    await new HistoryStore(db).reset();
   } finally { await db.close(); }
   logger.info('data_reset');
 } catch {

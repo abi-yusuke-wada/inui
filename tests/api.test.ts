@@ -5,6 +5,7 @@ import { DecisionError } from '@inui/core';
 import { TaskStore } from '@inui/feature-tasks/server';
 import { BoardStore } from '@inui/feature-whiteboard/server';
 import { createApp } from '../src/api.ts';
+import { HistoryStore } from '../src/history.ts';
 import { openAppDatabase } from '../src/db.ts';
 import { createLogger } from '../src/logger.ts';
 
@@ -20,17 +21,17 @@ function captureLogger() {
   });
   return { logger, records };
 }
-/** メモリ上のDBにアプリと同じマイグレーションで表を作り、タスクとボードの保存先を返す。 */
+/** メモリ上のDBにアプリと同じマイグレーションで表を作り、タスク・ボード・やり取りの履歴の保存先を返す。 */
 async function memoryStores(t: TestContext) {
   const { db } = await openAppDatabase(':memory:');
   t.after(() => db.close());
-  return { taskStore: new TaskStore(db), boardStore: new BoardStore(db) };
+  return { taskStore: new TaskStore(db), boardStore: new BoardStore(db), historyStore: new HistoryStore(db) };
 }
 async function harness(t: TestContext, routeIntent: (text: string) => Promise<unknown> = async () => (
   { kind: 'screen', intent: 'task_board', ui: 'task_board' }
 )) {
-  const { taskStore: store, boardStore } = await memoryStores(t);
-  const app = createApp({ taskStore: store, boardStore, routeIntent });
+  const { taskStore: store, boardStore, historyStore } = await memoryStores(t);
+  const app = createApp({ taskStore: store, boardStore, historyStore, routeIntent });
   const send = (method: string, path: string, body?: unknown) => app.request(ORIGIN + path, {
     method, headers: JSON_HEADERS, ...(body === undefined ? {} : { body: JSON.stringify(body) }),
   });
@@ -124,11 +125,11 @@ test('推論の失敗を400/502/503/504へ分け、生の例外を表示しな�
 });
 
 test('初回失敗と再試行成功を要求ID・状態・時間で追跡し、入力や例外をログへ含めない', async (t) => {
-  const { taskStore: store, boardStore } = await memoryStores(t);
+  const { taskStore: store, boardStore, historyStore } = await memoryStores(t);
   const { logger, records } = captureLogger();
   const requestIds: string[] = [];
   let calls = 0;
-  const app = createApp({ taskStore: store, boardStore, logger, routeIntent: async () => {
+  const app = createApp({ taskStore: store, boardStore, historyStore, logger, routeIntent: async () => {
     calls++;
     if (calls === 1) throw new DecisionError('timeout');
     if (calls === 2) throw new Error('test-only-private-exception');
@@ -184,9 +185,9 @@ test('ログ出力の失敗でIntentの成功応答を失敗に変更しない',
 });
 
 test('APIと静的配信の完了を区別し、URL・ヘッダー・タスクの内容をログへ出さない', async (t) => {
-  const { taskStore: store, boardStore } = await memoryStores(t);
+  const { taskStore: store, boardStore, historyStore } = await memoryStores(t);
   const { logger, records } = captureLogger();
-  const app = createApp({ taskStore: store, boardStore, logger });
+  const app = createApp({ taskStore: store, boardStore, historyStore, logger });
   app.get('/', (c) => c.text('テスト用画面'));
   const privateDetail = 'test-only-private-request-data';
   const requests = [
@@ -265,8 +266,8 @@ test('loopback Host・同一Origin・JSON・本文上限を強制し、CORSを�
 });
 
 test('ポートを変更しても選択したloopback Hostと同一Originだけを許可する', async (t) => {
-  const { taskStore: store, boardStore } = await memoryStores(t);
-  const app = createApp({ taskStore: store, boardStore, port: 18766,
+  const { taskStore: store, boardStore, historyStore } = await memoryStores(t);
+  const app = createApp({ taskStore: store, boardStore, historyStore, port: 18766,
     routeIntent: async () => ({ kind: 'screen', intent: 'task_board', ui: 'task_board' }) });
   const origin = 'http://127.0.0.1:18766';
   for (const base of [origin, 'http://localhost:18766']) {
@@ -308,7 +309,9 @@ test('廃止した予定比較の判定は受け付けず、社員・予定や�
 test('DBの例外本文をHTTP応答へ含めない', async () => {
   const { db } = await openAppDatabase(':memory:');
   const { logger, records } = captureLogger();
-  const app = createApp({ taskStore: new TaskStore(db), boardStore: new BoardStore(db), logger, routeIntent: async () => null });
+  const app = createApp({
+    taskStore: new TaskStore(db), boardStore: new BoardStore(db), historyStore: new HistoryStore(db), logger, routeIntent: async () => null,
+  });
   await db.close();
   const response = await app.request(ORIGIN + '/api/tasks/local');
   assert.equal(response.status, 500);

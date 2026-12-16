@@ -34,6 +34,55 @@ export function parseDecision(value: unknown): Decision {
   throw new ApiError('invalid');
 }
 
+export type HistoryResult =
+  | { kind: 'screen'; screen: Screen; source: 'intent' | 'shortcut' }
+  | { kind: 'notice'; intent: Notice; message: string };
+/** 以前のやり取りの1組。よく使うものから開いた画面は、入力した文を持たない。 */
+export interface HistoryItem {
+  text: string | null;
+  result: HistoryResult;
+}
+
+/** 以前のやり取り（ADR-0015）。許可した画面・案内だけを受け付け、1件でも形が違えば全体を受け付けない。 */
+export function parseHistory(value: unknown): HistoryItem[] {
+  const entries = isRecord(value) && Object.keys(value).length === 1 ? value.entries : undefined;
+  if (!Array.isArray(entries)) throw new ApiError('invalid');
+  return entries.map((entry): HistoryItem => {
+    if (!isRecord(entry)) throw new ApiError('invalid');
+    const { kind, target, source } = entry;
+    const text = typeof entry.text === 'string' ? entry.text : entry.text === null ? null : undefined;
+    if (text === undefined || (source !== 'intent' && source !== 'shortcut') || (source === 'intent') !== (text !== null)) {
+      throw new ApiError('invalid');
+    }
+    if (kind === 'screen' && SCREENS.includes(target as Screen)) {
+      return { text, result: { kind: 'screen', screen: target as Screen, source } };
+    }
+    if (kind === 'notice' && source === 'intent' && NOTICES.includes(target as Notice) && typeof entry.message === 'string') {
+      return { text, result: { kind: 'notice', intent: target as Notice, message: entry.message } };
+    }
+    throw new ApiError('invalid');
+  });
+}
+
+/** よく使う画面と、直近の期間に開いた回数。回数を読めなかったときはnull。 */
+export interface ScreenUsage {
+  screen: Screen;
+  count: number | null;
+}
+
+/** よく使う画面の順。許可した画面だけを、重ならずに受け付ける。 */
+export function parseFrequent(value: unknown): ScreenUsage[] {
+  const screens = isRecord(value) && Object.keys(value).length === 1 ? value.screens : undefined;
+  if (!Array.isArray(screens)) throw new ApiError('invalid');
+  const parsed = screens.map((item): ScreenUsage => {
+    if (!isRecord(item) || Object.keys(item).length !== 2 || !SCREENS.includes(item.screen as Screen)
+        || !Number.isSafeInteger(item.count) || (item.count as number) < 0) throw new ApiError('invalid');
+    return { screen: item.screen as Screen, count: item.count as number };
+  });
+  if (new Set(parsed.map((item) => item.screen)).size !== parsed.length) throw new ApiError('invalid');
+  return parsed;
+}
+
 /** フィードバックから作ったIssue。リンクは、このリポジトリのIssueのURLだけを受け付ける。 */
 export interface FeedbackIssue {
   number: number;

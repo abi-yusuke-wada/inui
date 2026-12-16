@@ -91,9 +91,28 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
       }
       assert.ok(condition(), message + '\n表示: ' + document.body.textContent);
     };
-    const withApp = async (pathname: string, fetchImpl: typeof fetch, work: () => Promise<void>) => {
+    // 自然言語UIが読み込む履歴のAPI（ADR-0015）。テストごとに、以前のやり取り・よく使う画面の順を変えられる。
+    interface HistoryFixture {
+      entries?: unknown[];
+      screens?: { screen: string; count: number }[];
+      /** 画面が記録したやり取り（送った本文）。 */
+      recorded?: unknown[];
+    }
+    const withApp = async (pathname: string, fetchImpl: typeof fetch, work: () => Promise<void>, history: HistoryFixture = {}) => {
       dom.window.history.replaceState(null, '', pathname);
-      Object.defineProperty(globalThis, 'fetch', { configurable: true, writable: true, value: fetchImpl });
+      const withHistory: typeof fetch = async (input, options) => {
+        const url = new URL(String(input), 'http://localhost');
+        if (url.pathname === '/api/history' && options?.method === 'POST') {
+          history.recorded?.push(JSON.parse(String(options.body)));
+          return response({ recorded: true }, 201);
+        }
+        if (url.pathname === '/api/history') return response({ entries: history.entries ?? [] });
+        if (url.pathname === '/api/history/frequent') {
+          return response({ screens: history.screens ?? ['markdown_view', 'task_board', 'whiteboard'].map((screen) => ({ screen, count: 0 })) });
+        }
+        return fetchImpl(input, options);
+      };
+      Object.defineProperty(globalThis, 'fetch', { configurable: true, writable: true, value: withHistory });
       const container = document.createElement('div');
       document.body.replaceChildren(container);
       activeRoot = createRoot(container);
@@ -508,7 +527,7 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
       });
     });
 
-    await suite.test('最初は中央で入力し、画面を開いた後は右下のパネルから送り直す（履歴を残し、前の画面は送信時に消す）', async () => {
+    await suite.test('右側のチャットで以前のやり取りを続け、トップのよく使うものから画面を開き、送り直すと前の画面を消す', async () => {
       const pending: ((value: Response) => void)[] = [];
       let calls = 0;
       const fetchImpl: typeof fetch = async (input) => {
@@ -519,43 +538,66 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         if (calls === 1) return response({ kind: 'notice', intent: 'clarify', message: '目的を特定できませんでした。' });
         return await new Promise<Response>((resolve) => { pending.push(resolve); });
       };
+      const history: HistoryFixture = {
+        entries: [
+          { id: 1, createdAt: '2026-12-15T00:00:00.000Z', text: '自分のタスクを確認したい', kind: 'screen', target: 'task_board', source: 'intent' },
+          { id: 2, createdAt: '2026-12-15T00:01:00.000Z', text: null, kind: 'screen', target: 'whiteboard', source: 'shortcut' },
+        ],
+        screens: [{ screen: 'whiteboard', count: 3 }, { screen: 'task_board', count: 1 }, { screen: 'markdown_view', count: 0 }],
+        recorded: [],
+      };
       const toggle = () => document.querySelector<HTMLButtonElement>('.chat-toggle');
       const entries = () => [...document.querySelectorAll('.chat-entry')].map(visibleText);
+      const shortcuts = () => [...document.querySelectorAll('.shortcut')].map(visibleText);
+      const shortcut = (label: string) => [...document.querySelectorAll<HTMLButtonElement>('.shortcut')]
+        .find((node) => node.querySelector('.shortcut-label')?.textContent === label);
       await withApp('/', fetchImpl, async () => {
-        // 最初は入力欄を画面の中央に出し、右下のボタンはまだ出さない。入力欄の上に見出しや説明は出さない。
+        // 入力欄の上に見出しや説明、ページの下にフッターは出さない。見出しは読み上げ用だけ。
         assert.equal(heading('自然言語入力'), true);
         assert.equal(document.querySelector('h1')?.classList.contains('visually-hidden'), true);
         assert.equal(document.body.textContent?.includes('YOUR INTENT'), false);
         assert.equal(document.body.textContent?.includes('したいことから、画面へ'), false);
-        assert.equal(toggle(), null);
+        assert.equal(document.querySelector('footer'), null);
+        assert.ok(button('ヘルプ'));
+        // チャットは右側に開いた状態で始め、以前のやり取りを読み込む。
+        assert.ok(document.querySelector('aside#intent-panel'));
+        assert.equal(toggle()?.getAttribute('aria-expanded'), 'true');
+        await waitFor(() => entries().length === 3, '以前のやり取りを読み込みませんでした。');
+        assert.deepEqual(entries(), ['あなた：自分のタスクを確認したい', '「タスク」を開きました。', '「ホワイトボード」を開きました（よく使うものから）。']);
+        // トップには、よく使う画面を開いた回数の順に出す。
+        await waitFor(() => shortcuts().length === 3, 'よく使うものを表示しませんでした。');
+        assert.equal(heading('よく使うもの'), true);
+        assert.deepEqual(shortcuts(), ['ホワイトボード直近30日で3回', 'タスク直近30日で1回', 'Markdown表示まだ使っていません']);
+        // よく使うものからは、判定を通さずに画面を開き、開いたことを記録する。
+        const task = shortcut('タスク');
+        assert.ok(task);
+        await react.act(async () => task.click());
+        await waitFor(() => heading('自分のタスク'), 'よく使うものからタスク画面を開きませんでした。');
+        assert.deepEqual(history.recorded, [{ source: 'shortcut', target: 'task_board' }]);
+        assert.equal(calls, 0);
+        assert.equal(heading('よく使うもの'), false);
+        assert.equal(entries().at(-1), '「タスク」を開きました（よく使うものから）。');
+        // 業務画面を開いても、広い画面ではチャットを右側に出したままにする。
+        assert.ok(document.getElementById('intent-text'));
         await change('したいこと', '開いて');
         await click('画面を開く');
         await waitFor(() => heading('もう少し詳しく教えてください'), '曖昧な入力の案内を表示しませんでした。');
         assert.equal(field('したいこと').value, '', '送信した文は入力欄から消して履歴に残す');
+        // 送信した時点で前の業務画面を消し、案内だけが返ったらトップのよく使うものへ戻る。
+        assert.equal(heading('自分のタスク'), false);
+        await waitFor(() => heading('よく使うもの'), 'トップに戻りませんでした。');
         await change('したいこと', '自分のタスクを確認したい');
         await click('画面を開く');
-        // 結果を待つあいだも、前のやり取りは履歴として残す。
+        // 結果を待つあいだは、よく使うものを出さず、前のやり取りは履歴として残す。
+        assert.equal(heading('よく使うもの'), false);
+        assert.ok(document.querySelector('.workspace-empty'));
         assert.equal(heading('もう少し詳しく教えてください'), true);
-        assert.match(document.body.textContent ?? '', /入力を確認しています/);
         await react.act(async () => pending.shift()?.(response({ kind: 'screen', intent: 'task_board', ui: 'task_board' })));
         await waitFor(() => heading('自分のタスク'), 'タスク画面を表示しませんでした。');
-        // 業務画面を開いたら、入力欄は右下のボタンへしまい、画面全体を業務画面に使う。
-        assert.equal(document.getElementById('intent-text'), null);
-        assert.ok(document.querySelector('.app-shell.app-shell-full'));
-        assert.equal(document.querySelector('.site-footer'), null);
-        assert.equal(toggle()?.getAttribute('aria-expanded'), 'false');
-        await click('したいことを入力');
-        assert.equal(toggle()?.getAttribute('aria-expanded'), 'true');
-        assert.equal(document.activeElement?.id, 'intent-text');
-        assert.deepEqual(entries(), ['あなた：開いて', 'もう少し詳しく教えてください目的を特定できませんでした。',
+        assert.equal(document.activeElement, document.querySelector('.result-region'));
+        assert.deepEqual(entries().slice(3), ['「タスク」を開きました（よく使うものから）。',
+          'あなた：開いて', 'もう少し詳しく教えてください目的を特定できませんでした。',
           'あなた：自分のタスクを確認したい', '「タスク」を開きました。']);
-        // パネルから送り直しても、前の業務画面は送信した時点で消す。
-        await change('したいこと', 'お腹がすいた');
-        await click('画面を開く');
-        assert.equal(heading('自分のタスク'), false);
-        assert.ok(document.querySelector('.workspace-empty'));
-        await react.act(async () => pending.shift()?.(response({ kind: 'notice', intent: 'unsupported_feature', message: '対象外です。' })));
-        await waitFor(() => heading('この機能はまだ利用できません'), '新しい案内を表示しませんでした。');
         // 失敗したときは、同じ文をもう一度送れる。
         await change('したいこと', 'READMEを読みたい');
         await click('画面を開く');
@@ -565,18 +607,71 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         assert.equal(entries().filter((entry) => entry === 'あなた：READMEを読みたい').length, 2);
         await react.act(async () => pending.shift()?.(response({ kind: 'screen', intent: 'markdown_view', ui: 'markdown_view' })));
         await waitFor(() => heading('Markdownを読む'), '再試行でMarkdown表示を開きませんでした。');
-        assert.equal(toggle()?.getAttribute('aria-expanded'), 'false', '画面を開いたらパネルを閉じる');
-        assert.equal(calls, 5);
-        // 日本語入力の変換を取り消すEscではパネルを閉じず、変換していないEscで閉じて右下のボタンへ戻る。
-        await click('したいことを入力');
-        const pressEscape = (isComposing: boolean) => react.act(async () => document.getElementById('intent-text')?.dispatchEvent(
-          new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing })));
-        await pressEscape(true);
+        assert.equal(calls, 4);
+        // 表示した結果だけを記録し、失敗した送信は記録しない。
+        assert.deepEqual(history.recorded, [
+          { source: 'shortcut', target: 'task_board' },
+          { source: 'intent', text: '開いて', kind: 'notice', target: 'clarify' },
+          { source: 'intent', text: '自分のタスクを確認したい', kind: 'screen', target: 'task_board' },
+          { source: 'intent', text: 'READMEを読みたい', kind: 'screen', target: 'markdown_view' },
+        ]);
+        // 広い画面では、Escでは畳まず、「×」で畳んで右下のボタンへ戻り、ボタンで開き直すと入力欄へ移る。
+        await react.act(async () => document.getElementById('intent-text')?.dispatchEvent(
+          new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
         assert.ok(document.getElementById('intent-text'));
-        await pressEscape(false);
-        assert.equal(document.getElementById('intent-text'), null);
+        await click('チャットを畳む');
+        assert.equal(document.querySelector('aside#intent-panel'), null);
+        assert.equal(toggle()?.getAttribute('aria-expanded'), 'false');
         assert.equal(document.activeElement, toggle());
+        assert.equal(heading('Markdownを読む'), true);
+        await click('チャットを開く');
+        assert.equal(document.activeElement?.id, 'intent-text');
+        assert.equal(entries().length, 12, '畳んで開き直しても、やり取りは残す');
+        // ヘルプは、畳んでいても開き、共通の入力例を出す。
+        await click('チャットを畳む');
+        await click('ヘルプ');
+        assert.ok(document.querySelector('aside#intent-panel'));
+        assert.equal(button('ヘルプ').getAttribute('aria-expanded'), 'true');
+        assert.deepEqual([...document.querySelectorAll('#help .example-list button')].map(visibleText),
+          ['Markdownを見やすく表示したい', '自分のタスクを確認したい', 'ホワイトボードに絵を描きたい']);
+      }, history);
+    });
+
+    await suite.test('狭い画面ではチャットを右下のボタンから開き、画面を開いたら閉じ、変換を取り消すEscでは閉じない', async () => {
+      const fetchImpl: typeof fetch = async (input) => {
+        const url = new URL(String(input), 'http://localhost');
+        if (url.pathname === '/api/tasks/local') return response({ tasks: [] });
+        if (url.pathname === '/api/intent') return response({ kind: 'screen', intent: 'task_board', ui: 'task_board' });
+        throw new Error('想定外のAPI: ' + url.pathname);
+      };
+      const toggle = () => document.querySelector<HTMLButtonElement>('.chat-toggle');
+      Object.defineProperty(dom.window, 'matchMedia', {
+        configurable: true, writable: true, value: (query: string) => ({ matches: query === '(max-width: 960px)', media: query }),
       });
+      try {
+        await withApp('/', fetchImpl, async () => {
+          // 最初は閉じておき、トップのよく使うものを見せる。
+          assert.equal(document.querySelector('aside#intent-panel'), null);
+          assert.equal(toggle()?.getAttribute('aria-expanded'), 'false');
+          await waitFor(() => heading('よく使うもの'), 'よく使うものを表示しませんでした。');
+          await click('チャットを開く');
+          assert.equal(document.activeElement?.id, 'intent-text');
+          await change('したいこと', '自分のタスクを確認したい');
+          await click('画面を開く');
+          await waitFor(() => heading('自分のタスク'), 'タスク画面を表示しませんでした。');
+          assert.equal(document.querySelector('aside#intent-panel'), null, '画面を開いたらパネルを閉じる');
+          await click('チャットを開く');
+          const pressEscape = (isComposing: boolean) => react.act(async () => document.getElementById('intent-text')?.dispatchEvent(
+            new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true, isComposing })));
+          await pressEscape(true);
+          assert.ok(document.getElementById('intent-text'));
+          await pressEscape(false);
+          assert.equal(document.getElementById('intent-text'), null);
+          assert.equal(document.activeElement, toggle());
+        });
+      } finally {
+        Reflect.deleteProperty(dom.window, 'matchMedia');
+      }
     });
 
     await suite.test('ヘッダーのフィードバックから件名と内容を1回だけ送り、作ったIssueへのリンクを出す（添えるのは画面と入口だけ）', async () => {

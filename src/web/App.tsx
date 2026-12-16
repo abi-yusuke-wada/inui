@@ -1,8 +1,8 @@
 import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import type { ReactNode } from 'react';
 import { Feedback, Loading, useLatestRequest } from '@inui/feature-kit/react';
-import { errorMessage, fetchJson, parseDecision } from './api.ts';
-import type { Notice, Screen } from './api.ts';
+import { errorMessage, fetchJson, parseDecision, parseFrequent, parseHistory, SCREENS } from './api.ts';
+import type { HistoryItem, Notice, Screen, ScreenUsage } from './api.ts';
 import { FeedbackPanel } from './FeedbackPanel.tsx';
 
 // 業務画面は機能パッケージから必要になったときだけ読み込み、入口の画面へ依存を持ち込まない。
@@ -31,8 +31,13 @@ const MENU: Record<'documents' | 'work', { label: string; items: readonly MenuIt
   documents: { label: '文書', items: [['markdown_view', 'Markdown表示'], ['whiteboard', 'ホワイトボード'], ['unsupported_feature', '文書検索']] },
   work: { label: '仕事', items: [['task_board', 'タスク'], ['unsupported_feature', '会議室予約']] },
 };
-// 会話の履歴は画面の中だけに持ち、再読み込みで消す。長く使っても増え続けないよう古いものから捨てる。
+// 会話の履歴は、画面の中では直近のものだけを持ち、古いものから捨てる。以前のやり取りはDBから読み込む（ADR-0015）。
 const MAX_ENTRIES = 40;
+// この幅以下では、チャットを右側に並べず、右下のボタンから開くパネルにする（CSSのメディアクエリと同じ値）。
+const NARROW = '(max-width: 960px)';
+function isNarrow(): boolean {
+  return typeof window.matchMedia === 'function' && window.matchMedia(NARROW).matches;
+}
 
 /** 画面の読み込みに失敗しても、入力欄やメニューは残して案内する。 */
 class ScreenBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
@@ -50,12 +55,20 @@ type View =
   | { kind: 'screen'; screen: Screen; instance: number };
 type ChatEntry =
   | { id: number; from: 'user'; text: string }
-  | { id: number; from: 'inui'; kind: 'screen'; screen: Screen }
+  | { id: number; from: 'inui'; kind: 'screen'; screen: Screen; source: 'intent' | 'shortcut' }
   | { id: number; from: 'inui'; kind: 'notice'; intent: Notice; message: string }
   | { id: number; from: 'inui'; kind: 'error'; message: string; retry: string };
 // 共用体の型ごとにidを除く（Omitを共用体へ直接使うと、共通の項目しか残らない）。
 type WithoutId<Entry> = Entry extends unknown ? Omit<Entry, 'id'> : never;
 type NewEntry = WithoutId<ChatEntry>;
+
+/** DBに残っていた1組を、会話の吹き出し（入力と結果）にする。 */
+function historyEntries({ text, result }: HistoryItem): NewEntry[] {
+  const reply: NewEntry = result.kind === 'screen'
+    ? { from: 'inui', kind: 'screen', screen: result.screen, source: result.source }
+    : { from: 'inui', kind: 'notice', intent: result.intent, message: result.message };
+  return text === null ? [reply] : [{ from: 'user', text }, reply];
+}
 
 /** 吹き出しの形をしたアイコン。意味はボタンの文言で伝える。 */
 function ChatIcon() {
@@ -74,13 +87,16 @@ export function App() {
   const [routing, setRouting] = useState(false);
   const [entries, setEntries] = useState<ChatEntry[]>([]);
   const [category, setCategory] = useState<keyof typeof MENU | null>(null);
-  // 最初に業務画面を開いた後は、入力欄を右下のパネルへしまい、業務画面に画面全体を使わせる。
-  const [docked, setDocked] = useState(false);
-  const [panelOpen, setPanelOpen] = useState(false);
+  // チャットは右側に置き、畳める。狭い画面では右下のボタンから開くパネルにし、最初は閉じておく。
+  const [sidebarOpen, setSidebarOpen] = useState(() => !isNarrow());
+  // よく使う画面（ADR-0015）。読み込むまではnull。読み込めなければ、回数なしで決まった順に出す。
+  const [usage, setUsage] = useState<ScreenUsage[] | null>(null);
   const [feedbackOpen, setFeedbackOpen] = useState(false);
   const input = useRef<HTMLTextAreaElement>(null);
   const log = useRef<HTMLDivElement>(null);
   const toggle = useRef<HTMLButtonElement>(null);
+  // チャットを開閉する操作の後に、入力欄か右下のボタンへフォーカスを移す（描画した後でないと移せないため）。
+  const focusAfterToggle = useRef<'input' | 'toggle' | null>(null);
   const feedbackToggle = useRef<HTMLButtonElement>(null);
   const resultRegion = useRef<HTMLElement>(null);
   const instance = useRef(0);
@@ -89,6 +105,8 @@ export function App() {
   // 開いている画面に未保存の変更があるか（ホワイトボード）。画面を消す前に確認する。
   const unsaved = useRef(false);
   const reportUnsaved = useCallback((value: boolean) => { unsaved.current = value; }, []);
+  // 業務画面を開いていないとき（自然言語UIのトップ）は、左側によく使うものを出す。
+  const atTop = !legacy && view.kind === 'empty' && !routing;
 
   function confirmLeave(): boolean {
     if (!unsaved.current) return true;
@@ -102,14 +120,50 @@ export function App() {
   }, [view]);
 
   useEffect(() => {
-    if (panelOpen) input.current?.focus();
-  }, [panelOpen]);
+    const target = focusAfterToggle.current;
+    focusAfterToggle.current = null;
+    if (target === 'input' && sidebarOpen) input.current?.focus();
+    if (target === 'toggle' && !sidebarOpen) toggle.current?.focus();
+  }, [sidebarOpen]);
 
-  // パネルを開いたときと、やり取りが増えたときは、新しいものが見えるよう履歴を最後までスクロールする。
+  // 以前のやり取りを読み込み、この画面で増えたものの前に置く。読み込めなくても入力はできる。
+  useEffect(() => {
+    if (legacy) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        const history = parseHistory(await fetchJson('/api/history', { signal: controller.signal }));
+        const restored = history.flatMap(historyEntries).map((entry) => ({ ...entry, id: ++entryId.current }) as ChatEntry);
+        setEntries((current) => [...restored, ...current].slice(-MAX_ENTRIES));
+      } catch { /* 履歴がなくても使える。 */ }
+    })();
+    return () => controller.abort();
+  }, [legacy]);
+
+  // トップに戻るたびに、よく使う画面の順を読み直す。
+  useEffect(() => {
+    if (!atTop) return;
+    const controller = new AbortController();
+    void (async () => {
+      try {
+        setUsage(parseFrequent(await fetchJson('/api/history/frequent', { signal: controller.signal })));
+      } catch {
+        if (!controller.signal.aborted) setUsage((current) => current ?? SCREENS.map((screen) => ({ screen, count: null })));
+      }
+    })();
+    return () => controller.abort();
+  }, [atTop]);
+
+  // チャットを開いたときと、やり取りが増えたときは、新しいものが見えるよう履歴を最後までスクロールする。
   const logSize = entries.length + (routing ? 1 : 0);
   useEffect(() => {
-    if (log.current && (panelOpen || logSize > 0)) log.current.scrollTop = log.current.scrollHeight;
-  }, [logSize, panelOpen]);
+    if (log.current && sidebarOpen && logSize > 0) log.current.scrollTop = log.current.scrollHeight;
+  }, [logSize, sidebarOpen]);
+
+  /** やり取りをDBの履歴に残す（ADR-0015）。残せなくても画面は使えるため、失敗は案内しない。 */
+  function record(body: { source: 'intent'; text: string; kind: 'screen' | 'notice'; target: string } | { source: 'shortcut'; target: Screen }) {
+    void fetchJson('/api/history', { method: 'POST', body }).catch(() => { /* 履歴がなくても使える。 */ });
+  }
 
   function addEntry(entry: NewEntry) {
     setEntries((current) => [...current, { ...entry, id: ++entryId.current } as ChatEntry].slice(-MAX_ENTRIES));
@@ -140,11 +194,13 @@ export function App() {
         method: 'POST', body: { text: submitted }, signal: request.signal,
       }));
       if (!request.isCurrent()) return;
+      // 判定のAPIは保存しないため、結果を表示する画面が記録する（画面を通さない検証の判定を数えないため）。
+      record({ source: 'intent', text: submitted, kind: decision.kind, target: decision.intent });
       if (decision.kind === 'screen') {
-        addEntry({ from: 'inui', kind: 'screen', screen: decision.ui });
+        addEntry({ from: 'inui', kind: 'screen', screen: decision.ui, source: 'intent' });
         showScreen(decision.ui);
-        setDocked(true);
-        setPanelOpen(false);
+        // 狭い画面では、パネルを閉じて業務画面を見せる。
+        if (isNarrow()) setSidebarOpen(false);
       } else {
         addEntry({ from: 'inui', kind: 'notice', intent: decision.intent, message: decision.message });
       }
@@ -155,9 +211,23 @@ export function App() {
     }
   }
 
-  function closePanel() {
-    setPanelOpen(false);
-    toggle.current?.focus();
+  /** よく使うものから画面を開く。記録に失敗しても画面は開く。 */
+  function openShortcut(screen: Screen) {
+    if (routing) return;
+    addEntry({ from: 'inui', kind: 'screen', screen, source: 'shortcut' });
+    showScreen(screen);
+    if (isNarrow()) setSidebarOpen(false);
+    record({ source: 'shortcut', target: screen });
+  }
+
+  function openSidebar() {
+    focusAfterToggle.current = 'input';
+    setSidebarOpen(true);
+  }
+
+  function closeSidebar() {
+    focusAfterToggle.current = 'toggle';
+    setSidebarOpen(false);
   }
 
   function closeFeedback() {
@@ -173,13 +243,14 @@ export function App() {
   }
 
   const lastEntry = entries.at(-1);
-  // 入力欄・履歴・使い方は、最初は画面の中央に、業務画面を開いた後は右下のパネルに置く（同時には1か所だけ）。
   const conversation = <>
     {entries.length > 0 && <div className="chat-log" ref={log} role="log" aria-label="これまでのやり取り">
       <ol>
         {entries.map((entry) => <li key={entry.id} className={'chat-entry chat-' + entry.from}>
           {entry.from === 'user' && <p><span className="visually-hidden">あなた：</span>{entry.text}</p>}
-          {entry.from === 'inui' && entry.kind === 'screen' && <p>「{SCREEN_LABELS[entry.screen]}」を開きました。</p>}
+          {entry.from === 'inui' && entry.kind === 'screen' && <p>
+            「{SCREEN_LABELS[entry.screen]}」を開きました{entry.source === 'shortcut' ? '（よく使うものから）' : ''}。
+          </p>}
           {entry.from === 'inui' && entry.kind === 'notice' && <>
             <h3>{NOTICE_TITLES[entry.intent]}</h3>
             <p>{entry.message}</p>
@@ -203,7 +274,7 @@ export function App() {
     </form>
     <p className="input-hint">キーボードでも、お使いの音声入力でも。</p>
     {helpOpen && <div className="help-panel" id="help">
-      <p>したいことを入力して「画面を開く」を押してください。開いた画面は画面全体に表示され、入力欄は右下のボタンから開けます。</p>
+      <p>したいことを入力して「画面を開く」を押してください。開いた画面は左側に表示されます。よく使う画面は、ロゴの「inui」から戻ったトップで1回で開けます。</p>
       <div className="example-list">
         {EXAMPLES.map((example) =>
           <button type="button" key={example} onClick={() => { setText(example); input.current?.focus(); }}>
@@ -214,8 +285,9 @@ export function App() {
     </div>}
   </>;
 
-  const full = legacy ? view.kind === 'screen' : docked;
-  return <div className={'app-shell' + (full ? ' app-shell-full' : '')}>
+  const full = legacy ? view.kind === 'screen' : true;
+  const screenName = view.kind === 'screen' ? view.screen : undefined;
+  return <div className={'app-shell' + (full ? ' app-shell-full' : '') + (legacy ? '' : ' app-shell-chat' + (sidebarOpen ? ' sidebar-open' : ''))}>
     <a className="skip-link" href="#main-content">本文へ移動</a>
     <header className="site-header">
       <a className="wordmark" href="/" aria-label="inui ホーム">inui<span className="wordmark-dot">.</span></a>
@@ -225,8 +297,8 @@ export function App() {
         ? <a className={'header-link' + (view.kind === 'screen' ? ' header-link-next' : '')} href="/">自然言語入力へ</a>
         : <button className="header-link" type="button" aria-expanded={helpOpen} aria-controls="help" onClick={() => {
           setHelpOpen(!helpOpen);
-          if (docked && !helpOpen) setPanelOpen(true);
-        }}>使い方</button>}
+          if (!helpOpen && !sidebarOpen) openSidebar();
+        }}>ヘルプ</button>}
       {/* 気づいたことは、どの画面からでもIssueとして送れる（ADR-0014）。 */}
       <button ref={feedbackToggle} className="header-link header-link-next" type="button" aria-expanded={feedbackOpen}
         aria-controls="feedback-panel" onClick={() => { if (feedbackOpen) closeFeedback(); else setFeedbackOpen(true); }}>
@@ -237,74 +309,83 @@ export function App() {
       screenLabel={view.kind === 'screen' ? SCREEN_LABELS[view.screen] : null} entry={legacy ? 'legacy' : 'intent'}
       onClose={closeFeedback} />
 
-    <main id="main-content">
-      {/* 入力欄の上には見出しや説明を出さない。見出しは読み上げ用にだけ置く。 */}
-      {!legacy && <h1 className="visually-hidden">自然言語入力</h1>}
-      {!legacy && !docked && <section className={'composer' + (entries.length === 0 ? ' composer-intro' : '')} aria-label="用件を入力">
-        {conversation}
-      </section>}
-      {!legacy && docked && view.kind === 'empty' && <div className="workspace-empty">
-        <p>{routing ? '入力を確認しています…' : '右下のボタンから、したいことを入力してください。'}</p>
-      </div>}
-
-      {legacy && view.kind !== 'screen' && <section className="legacy-intro">
-        <p className="eyebrow">MENU</p>
-        <h1>メニューから探す</h1>
-        <p className="intro-copy">分類を選び、使う画面を開きます。</p>
-        {view.kind !== 'empty' && <button className="text-button" type="button" onClick={resetMenu}>← メニューに戻る</button>}
-        {view.kind === 'empty' && <nav className="legacy-menu" aria-label="業務メニュー">
-          {category === null
-            ? (Object.keys(MENU) as (keyof typeof MENU)[]).map((key) =>
-              <button type="button" key={key} onClick={() => setCategory(key)}>{MENU[key].label}<span aria-hidden="true">→</span></button>)
-            : <>
-              <button className="menu-back" type="button" onClick={() => setCategory(null)}>← 分類に戻る</button>
-              {MENU[category].items.map(([target, label]) =>
-                <button type="button" key={label} onClick={() => target === 'unsupported_feature'
-                  ? showNotice('unsupported_feature') : showScreen(target)}>
-                  {label}<span aria-hidden="true">→</span>
-                </button>)}
-            </>}
-        </nav>}
-      </section>}
-      {legacy && view.kind === 'screen' && <h1 className="visually-hidden">メニューから探す</h1>}
-
-      <section ref={resultRegion} className={'result-region' + (view.kind === 'screen' ? ' screen-full' : '')} tabIndex={-1}
-        aria-label="用件に応じた画面" data-screen={view.kind === 'screen' ? view.screen : undefined}>
-        {legacy && view.kind === 'notice' && <div className="panel notice-panel">
-          <span className="notice-symbol" aria-hidden="true">i</span>
-          <h2>{NOTICE_TITLES[view.intent]}</h2>
-          <p>{view.message}</p>
-          <button type="button" className="button button-subtle" onClick={resetMenu}>メニューへ戻る</button>
+    <div className="workspace">
+      <main id="main-content">
+        {/* 入力欄の上には見出しや説明を出さない。見出しは読み上げ用にだけ置く。 */}
+        {!legacy && <h1 className="visually-hidden">自然言語入力</h1>}
+        {atTop && <section className="shortcuts" aria-labelledby="shortcuts-title">
+          <h2 id="shortcuts-title">よく使うもの</h2>
+          {usage === null ? <Loading message="読み込んでいます…" /> : <ul className="shortcut-list">
+            {usage.map(({ screen, count }) => <li key={screen}>
+              <button type="button" className="shortcut" onClick={() => openShortcut(screen)}>
+                <span className="shortcut-label">{SCREEN_LABELS[screen]}</span>
+                {count !== null && <span className="shortcut-count">{count > 0 ? `直近30日で${count}回` : 'まだ使っていません'}</span>}
+              </button>
+            </li>)}
+          </ul>}
+        </section>}
+        {!legacy && routing && view.kind === 'empty' && <div className="workspace-empty">
+          <p>入力を確認しています…</p>
         </div>}
-        {view.kind === 'screen' && <ScreenBoundary key={view.instance}>
-          <Suspense fallback={<Loading message="画面を読み込んでいます…" />}>
-            {view.screen === 'markdown_view' && <MarkdownViewer />}
-            {view.screen === 'task_board' && <TaskBoard />}
-            {view.screen === 'whiteboard' && <Whiteboard onUnsavedChange={reportUnsaved} />}
-          </Suspense>
-        </ScreenBoundary>}
-      </section>
-    </main>
 
-    {!legacy && docked && <div className="chat-dock" data-screen={view.kind === 'screen' ? view.screen : undefined}>
-      {panelOpen && <section className="chat-panel" id="intent-panel" aria-labelledby="intent-panel-title"
-        onKeyDown={(event) => {
-          // 日本語入力の変換をEscで取り消したときは、パネルを閉じない。
-          if (event.key === 'Escape' && !event.nativeEvent.isComposing) closePanel();
+        {legacy && view.kind !== 'screen' && <section className="legacy-intro">
+          <p className="eyebrow">MENU</p>
+          <h1>メニューから探す</h1>
+          <p className="intro-copy">分類を選び、使う画面を開きます。</p>
+          {view.kind !== 'empty' && <button className="text-button" type="button" onClick={resetMenu}>← メニューに戻る</button>}
+          {view.kind === 'empty' && <nav className="legacy-menu" aria-label="業務メニュー">
+            {category === null
+              ? (Object.keys(MENU) as (keyof typeof MENU)[]).map((key) =>
+                <button type="button" key={key} onClick={() => setCategory(key)}>{MENU[key].label}<span aria-hidden="true">→</span></button>)
+              : <>
+                <button className="menu-back" type="button" onClick={() => setCategory(null)}>← 分類に戻る</button>
+                {MENU[category].items.map(([target, label]) =>
+                  <button type="button" key={label} onClick={() => target === 'unsupported_feature'
+                    ? showNotice('unsupported_feature') : showScreen(target)}>
+                    {label}<span aria-hidden="true">→</span>
+                  </button>)}
+              </>}
+          </nav>}
+        </section>}
+        {legacy && view.kind === 'screen' && <h1 className="visually-hidden">メニューから探す</h1>}
+
+        <section ref={resultRegion} className={'result-region' + (view.kind === 'screen' ? ' screen-full' : '')} tabIndex={-1}
+          aria-label="用件に応じた画面" data-screen={screenName}>
+          {legacy && view.kind === 'notice' && <div className="panel notice-panel">
+            <span className="notice-symbol" aria-hidden="true">i</span>
+            <h2>{NOTICE_TITLES[view.intent]}</h2>
+            <p>{view.message}</p>
+            <button type="button" className="button button-subtle" onClick={resetMenu}>メニューへ戻る</button>
+          </div>}
+          {view.kind === 'screen' && <ScreenBoundary key={view.instance}>
+            <Suspense fallback={<Loading message="画面を読み込んでいます…" />}>
+              {view.screen === 'markdown_view' && <MarkdownViewer />}
+              {view.screen === 'task_board' && <TaskBoard />}
+              {view.screen === 'whiteboard' && <Whiteboard onUnsavedChange={reportUnsaved} />}
+            </Suspense>
+          </ScreenBoundary>}
+        </section>
+      </main>
+
+      {!legacy && sidebarOpen && <aside className="chat-sidebar" id="intent-panel" aria-labelledby="intent-panel-title"
+        data-screen={screenName} onKeyDown={(event) => {
+          // 右下から開くパネル（狭い画面）だけEscで閉じる。日本語入力の変換をEscで取り消したときは閉じない。
+          if (event.key === 'Escape' && !event.nativeEvent.isComposing && isNarrow()) closeSidebar();
         }}>
         <div className="chat-panel-header">
-          <h2 id="intent-panel-title">inuiに頼む</h2>
-          <button className="chat-close" type="button" onClick={closePanel}>
-            <span aria-hidden="true">×</span><span className="visually-hidden">閉じる</span>
+          <h2 id="intent-panel-title">チャット</h2>
+          <button className="chat-close" type="button" onClick={closeSidebar}>
+            <span aria-hidden="true">×</span><span className="visually-hidden">チャットを畳む</span>
           </button>
         </div>
         {conversation}
-      </section>}
-      <button ref={toggle} className="chat-toggle" type="button" aria-expanded={panelOpen} aria-controls="intent-panel"
-        onClick={() => { if (panelOpen) closePanel(); else setPanelOpen(true); }}>
-        <ChatIcon /><span className="visually-hidden">{panelOpen ? '入力欄を閉じる' : 'したいことを入力'}</span>
-      </button>
-    </div>}
-    {!full && <footer className="site-footer">inui<span aria-hidden="true"> · </span>仕事の入口を、もっと自然に。</footer>}
+      </aside>}
+    </div>
+
+    {/* 畳んだチャットを開くボタン。狭い画面では、開いたパネルを閉じるボタンも兼ねる。 */}
+    {!legacy && <button ref={toggle} className="chat-toggle" type="button" aria-expanded={sidebarOpen} aria-controls="intent-panel"
+      data-screen={screenName} onClick={() => { if (sidebarOpen) closeSidebar(); else openSidebar(); }}>
+      <ChatIcon /><span className="visually-hidden">{sidebarOpen ? 'チャットを閉じる' : 'チャットを開く'}</span>
+    </button>}
   </div>;
 }

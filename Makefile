@@ -113,7 +113,7 @@ app-smoke: app-build ## アプリと実NLI（本体ではDBサーバーも）を
 app-run: app-build ## アプリだけを127.0.0.1:8766で起動する（実NLIと、本体ではDBサーバーも別途起動）
 	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node dist/server.js
 
-app-reset: ## 自分のタスクとボードを空に戻す（本体ではDBサーバーの起動中に実行する）
+app-reset: ## 自分のタスク・ボード・やり取りの履歴を空に戻す（本体ではDBサーバーの起動中に実行する）
 	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node src/reset.ts
 
 db-serve: ## 普段使いのデータを保存するDBサーバー（sqld）を127.0.0.1:8767で起動する（本体のチェックアウトだけ）
@@ -122,10 +122,10 @@ db-serve: ## 普段使いのデータを保存するDBサーバー（sqld）を1
 	@node src/db-auth.ts "$(INUI_DB_KEY_DIR)"
 	sqld --no-welcome --http-listen-addr 127.0.0.1:$(INUI_DB_PORT) -d "$(INUI_DB_DIR)" --auth-jwt-key-file "$(INUI_DB_KEY_DIR)/public.pem"
 
-db-backup: ## 自分のタスクとボードを .local-poc/backups/ へ書き出す（本体ではDBサーバーの起動中に実行する）
+db-backup: ## 自分のタスク・ボード・やり取りの履歴を .local-poc/backups/ へ書き出す（本体ではDBサーバーの起動中に実行する）
 	@INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node src/db-backup.ts --backup
 
-db-restore: ## FILEに指定したバックアップで、自分のタスクとボードを置き換える（例: make db-restore FILE=.local-poc/backups/…）
+db-restore: ## FILEに指定したバックアップで、自分のタスク・ボード・やり取りの履歴を置き換える（例: make db-restore FILE=.local-poc/backups/…）
 	@test -n "$(FILE)" || { echo "make db-restore FILE=<バックアップのファイル> の形で指定してください。"; exit 1; }
 	@INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node src/db-backup.ts --restore "$(FILE)"
 

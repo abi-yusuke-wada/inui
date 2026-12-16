@@ -9,6 +9,8 @@ import { createWhiteboardRoutes } from '@inui/feature-whiteboard/server';
 import type { BoardStore } from '@inui/feature-whiteboard/server';
 import { createFeedbackRoutes } from './feedback.ts';
 import type { FeedbackOptions } from './feedback.ts';
+import { createHistoryRoutes } from './history.ts';
+import type { HistoryStore } from './history.ts';
 import { appOrigin, DEFAULT_APP_PORT } from './local-config.ts';
 import { logRoute } from './logger.ts';
 import type { Logger } from './logger.ts';
@@ -23,6 +25,8 @@ const SAFE_METHODS = ['GET', 'HEAD'];
 interface AppOptions {
   taskStore: Pick<TaskStore, 'list' | 'add' | 'setDone' | 'setStatus' | 'remove'>;
   boardStore: Pick<BoardStore, 'list' | 'get' | 'create' | 'update' | 'remove'>;
+  /** 自然言語UIのやり取りの履歴（ADR-0015）。判定（/api/intent）は保存せず、結果を表示した画面が記録する。 */
+  historyStore: Pick<HistoryStore, 'add' | 'recent' | 'frequent'>;
   routeIntent?: (text: string) => Promise<unknown>;
   /** フィードバックからIssueを作る設定（ADR-0014）。トークンがなければIssueを作らない。 */
   feedback?: FeedbackOptions;
@@ -49,7 +53,7 @@ function checkedDecision(value: unknown): RoutingDecision {
 
 /** 同一オリジンのローカルAPIを、推論と保存を差し替え可能な形で作る。 */
 export function createApp({
-  taskStore, boardStore, routeIntent = createIntentRouter(), feedback, port = DEFAULT_APP_PORT, logger,
+  taskStore, boardStore, historyStore, routeIntent = createIntentRouter(), feedback, port = DEFAULT_APP_PORT, logger,
 }: AppOptions) {
   const allowedHosts = [new URL(appOrigin(port)).host, `localhost:${port}`];
   const app = new Hono();
@@ -107,6 +111,7 @@ export function createApp({
   app.route('/api', createTaskRoutes({ store: taskStore }));
   app.route('/api', createWhiteboardRoutes({ store: boardStore }));
   app.route('/api', createFeedbackRoutes(feedback));
+  app.route('/api', createHistoryRoutes({ store: historyStore, screens: SCREEN_INTENTS, notices: NOTICES }));
 
   app.notFound((c) => c.json({ error: { code: 'not_found', message: '指定された操作はありません。' } }, 404));
   app.onError((error, c) => {

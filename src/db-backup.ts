@@ -116,7 +116,7 @@ export async function restoreBackup(file: string, target: DatabaseTarget) {
 
 /** 件数を、利用者向けの文にする。 */
 function describe(counts: Record<string, number>): string {
-  return `自分のタスク${counts.local_tasks ?? 0}件、ボード${counts.whiteboards ?? 0}枚`;
+  return `自分のタスク${counts.local_tasks ?? 0}件、ボード${counts.whiteboards ?? 0}枚、やり取りの履歴${counts.chat_history ?? 0}件`;
 }
 
 // make db-backup・make db-restore から使う。接続先の値や例外の本文は表示しない。
