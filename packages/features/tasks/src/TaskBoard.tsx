@@ -5,36 +5,19 @@ import { Feedback, Loading, useLatestRequest } from '@inui/feature-kit/react';
 import { MAX_TITLE_LENGTH, parseLocalTask, parseLocalTasks } from './client.ts';
 import type { LocalTask, TaskStatus } from './client.ts';
 
-const VIEW_KEY = 'inui.tasks.view';
-type View = 'todo' | 'kanban';
 const COLUMNS: { status: TaskStatus; label: string }[] = [
   { status: 'todo', label: 'To do' }, { status: 'doing', label: 'Doing' }, { status: 'done', label: 'Done' },
 ];
 
-/** 最後に選んだ表示をブラウザに覚えさせる。保存できない環境ではTodo表示から始める。 */
-function savedView(): View {
-  try { return window.localStorage.getItem(VIEW_KEY) === 'kanban' ? 'kanban' : 'todo'; } catch { return 'todo'; }
-}
-function saveView(view: View) {
-  try { window.localStorage.setItem(VIEW_KEY, view); } catch { /* 保存できなくても表示は切り替える。 */ }
-}
-
 export default function TaskBoard() {
-  const [view, setView] = useState<View>(savedView);
   return <div className="panel task-panel">
     <div className="panel-heading"><p className="eyebrow">TASKS</p><h2>タスク</h2>
-      <p>自分のタスクを、Todoか看板で確認できます。</p></div>
-    <fieldset className="task-view-switch">
-      <legend className="visually-hidden">自分のタスクの表示</legend>
-      {([['todo', 'Todo'], ['kanban', '看板']] as const).map(([value, label]) =>
-        <button key={value} type="button" className={'button ' + (view === value ? 'button-primary' : 'button-subtle')}
-          aria-pressed={view === value} onClick={() => { setView(value); saveView(value); }}>{label}</button>)}
-    </fieldset>
-    <LocalTasks view={view} />
+      <p>自分のタスクを、To do・Doing・Doneの看板で確認できます。</p></div>
+    <LocalTasks />
   </div>;
 }
 
-function LocalTasks({ view }: { view: View }) {
+function LocalTasks() {
   const [tasks, setTasks] = useState<LocalTask[]>();
   const [title, setTitle] = useState('');
   const [loading, setLoading] = useState(false);
@@ -109,22 +92,7 @@ function LocalTasks({ view }: { view: View }) {
     {loading && !tasks && <Loading message="タスクを読み込んでいます…" />}
     {error && <Feedback message={error} onRetry={() => { void load(); }} />}
     {tasks && tasks.length === 0 && <div className="empty-state" role="status"><p>タスクはまだありません。</p><span>やることを入力して「追加」を押してください。</span></div>}
-    {tasks && tasks.length > 0 && (view === 'kanban'
-      ? <Kanban tasks={tasks} busy={busy} onMove={move} onRemove={remove} />
-      : <ul className="task-list">
-        {tasks.map((task) => <li key={task.id} className={'task-item' + (task.done ? ' task-done' : '')}>
-          <label>
-            <input type="checkbox" checked={task.done} disabled={busy} onChange={(event) => {
-              const checked = event.target.checked;
-              void change(() => fetchJson('/api/tasks/local/' + task.id, { method: 'PATCH', body: { done: checked } }), 'タスクの更新');
-            }} />
-            <span>{task.title}</span>
-            {task.status === 'doing' && <span className="status-pill">Doing</span>}
-          </label>
-          <button className="text-button" type="button" disabled={busy} aria-label={`「${task.title}」を削除`}
-            onClick={() => remove(task)}>削除</button>
-        </li>)}
-      </ul>)}
+    {tasks && tasks.length > 0 && <Kanban tasks={tasks} busy={busy} onMove={move} onRemove={remove} />}
   </section>;
 }
 
@@ -161,7 +129,7 @@ function Kanban({ tasks, busy, onMove, onRemove }: {
           {cards.map((task) => {
             const previous = COLUMNS[index - 1];
             const next = COLUMNS[index + 1];
-            return <li key={task.id} className={'task-item kanban-card' + (task.done ? ' task-done' : '')}
+            return <li key={task.id} className="task-item kanban-card"
               draggable={!busy}
               onDragStart={(event) => { dragged.current = task.id; event.dataTransfer?.setData('text/plain', task.id); }}
               onDragEnd={() => { dragged.current = undefined; setOver(undefined); }}>
@@ -171,7 +139,7 @@ function Kanban({ tasks, busy, onMove, onRemove }: {
                   aria-label={`「${task.title}」を${previous.label}へ移動`} onClick={() => onMove(task, previous.status)}>←</button>}
                 {next && <button className="text-button" type="button" disabled={busy}
                   aria-label={`「${task.title}」を${next.label}へ移動`} onClick={() => onMove(task, next.status)}>→</button>}
-                <button className="text-button kanban-remove" type="button" disabled={busy}
+                <button className="text-button" type="button" disabled={busy}
                   aria-label={`「${task.title}」を削除`} onClick={() => onRemove(task)}>削除</button>
               </span>
             </li>;

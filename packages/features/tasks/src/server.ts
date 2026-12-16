@@ -41,7 +41,7 @@ export function createTaskRoutes({ store }: TaskRoutesOptions): Hono {
   routes.patch('/tasks/local/:id', async (c) => {
     const id = taskId(c.req.param('id'));
     const body = await readJson(c);
-    // Todo表示は完了のチェック（done）、看板は列（status）を、どちらか1つだけ送る。
+    // 完了（done）か列（status）の、どちらか1つだけを受け付ける。画面（看板）は列だけを送る。
     if (!isRecord(body) || Object.keys(body).length !== 1) invalidInput();
     let task: LocalTask | undefined;
     if (typeof body.done === 'boolean') task = await store.setDone(id, body.done);
