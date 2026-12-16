@@ -53,14 +53,15 @@ main { min-height: 66vh; }
 .button-primary:hover:not(:disabled) { background: var(--green-dark); }
 .button-subtle { background: #eef3eb; border-color: #d1dccf; color: #244a37; }
 .button-subtle:hover:not(:disabled) { background: #e3ecdf; }
-.intent-submit { flex-shrink: 0; }
-.intent-submit span { font-size: 1.1rem; }
+.intent-submit { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: var(--green); color: #fff; }
+.intent-submit:hover:not(:disabled) { background: var(--green-dark); }
+.intent-submit:disabled { opacity: .35; }
 .input-hint { color: var(--muted); font-size: .76rem; margin: 12px 0 0; }
 .help-panel { margin: 20px 0; padding: 22px; background: #edf1e9; border-radius: 12px; font-size: .85rem; }
 .help-panel > p { margin-bottom: 14px; }
 .example-list { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
 .example-list button { border: 1px solid #d2ddcf; border-radius: 8px; background: #fff; padding: 7px 11px; color: #34553c; text-align: left; }
-.example-list button span { margin-left: 8px; }
+.example-list span { margin-left: 8px; }
 .result-region { margin-top: 36px; }
 .result-region:empty { margin: 0; }
 .panel { background: #fff; border: 1px solid var(--border); border-radius: 18px; padding: 32px; box-shadow: 0 6px 24px #17392305; }
@@ -183,8 +184,7 @@ main { min-height: 66vh; }
   .header-caption { font-size: .68rem; letter-spacing: 0; }
   .header-link { font-size: .75rem; }
   .wordmark { font-size: 1.75rem; }
-  .intent-form { flex-direction: column; align-items: stretch; gap: 6px; padding: 12px; }
-  .intent-submit { align-self: flex-end; }
+  .intent-form { gap: 6px; padding: 12px; }
   .panel { padding: 23px 19px; border-radius: 13px; }
 }
 @media (prefers-reduced-motion: reduce) {

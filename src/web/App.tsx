@@ -276,13 +276,17 @@ export function App() {
       <label className="visually-hidden" htmlFor="intent-text">したいこと</label>
       <textarea id="intent-text" ref={input} rows={2} maxLength={2000} value={text}
         placeholder="例：自分のタスクを確認したい" onChange={(event) => setText(event.target.value)} />
-      <button className="button button-primary intent-submit" type="submit" disabled={!text.trim() || routing}>
-        {routing ? '確認しています…' : '画面を開く'}<span aria-hidden="true">↗</span>
+      {/* 送信は小さなアイコンのボタンにし、名前（画面を開く）は読み上げ用に持たせる。 */}
+      <button className="intent-submit" type="submit" disabled={!text.trim() || routing} title={routing ? '確認しています…' : '画面を開く'}>
+        <span className="visually-hidden">{routing ? '確認しています…' : '画面を開く'}</span>
+        <svg aria-hidden="true" viewBox="0 0 20 20" width="16" height="16" focusable="false">
+          <path d="M10 16V4M4.5 9.5 10 4l5.5 5.5" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
       </button>
     </form>
     <p className="input-hint">キーボードでも、お使いの音声入力でも。</p>
     {helpOpen && <div className="help-panel" id="help">
-      <p>したいことを入力して「画面を開く」を押してください。開いた画面は左側に表示されます。よく使う画面は、ロゴの「inui」から戻ったトップで1回で開けます。</p>
+      <p>したいことを入力して、入力欄の右の送信ボタン（↑）を押してください。開いた画面は左側に表示されます。よく使う画面は、ロゴの「inui」から戻ったトップで1回で開けます。</p>
       <div className="example-list">
         {EXAMPLES.map((example) =>
           <button type="button" key={example} onClick={() => { setText(example); input.current?.focus(); }}>

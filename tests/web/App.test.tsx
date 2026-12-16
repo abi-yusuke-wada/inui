@@ -586,6 +586,11 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         assert.equal(entries().at(-1), '「タスク」を開きました（よく使うものから）。');
         // 業務画面を開いても、広い画面ではチャットを右側に出したままにする。
         assert.ok(document.getElementById('intent-text'));
+        // 送信は小さなアイコンのボタンで、見える文字は出さず、名前（画面を開く）は読み上げ用に持つ。
+        const submit = document.querySelector<HTMLButtonElement>('.intent-submit');
+        assert.ok(submit?.querySelector('svg[aria-hidden="true"]'));
+        assert.equal(submit?.querySelector('.visually-hidden')?.textContent, '画面を開く');
+        assert.equal(submit?.disabled, true, '入力が空のあいだは送れない');
         await change('したいこと', '開いて');
         await click('画面を開く');
         await waitFor(() => heading('もう少し詳しく教えてください'), '曖昧な入力の案内を表示しませんでした。');
