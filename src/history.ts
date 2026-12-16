@@ -1,6 +1,6 @@
 import { Hono } from 'hono';
-import type { Database, Migration, Row } from '@inui/feature-kit/db';
-import { checkQuery, invalidInput, isRecord, keysAre, readJson } from '@inui/feature-kit/server';
+import type { Database, Migration, Row, Statement } from '@inui/feature-kit/db';
+import { checkQuery, invalidInput, isRecord, keysAre, readJson, RequestError } from '@inui/feature-kit/server';
 
 /** 保存しておく件数の上限。超えたら古いものから消す。 */
 export const MAX_HISTORY = 500;
@@ -26,7 +26,27 @@ export const historyMigrations: readonly Migration[] = [{
     CHECK((source = 'intent') = (text IS NOT NULL)),
     CHECK(source = 'intent' OR kind = 'screen')
   ) STRICT`],
+}, {
+  // 履歴の世代。空に戻す・戻すたびに改め、それより前に読み込んだ画面からの記録を受け付けない。
+  id: 'history/002-history-epoch',
+  up: [
+    `CREATE TABLE IF NOT EXISTS chat_history_epoch (
+      id INTEGER PRIMARY KEY CHECK(id = 1),
+      epoch TEXT NOT NULL CHECK(length(epoch) = 32)
+    ) STRICT`,
+    'INSERT OR IGNORE INTO chat_history_epoch (id, epoch) VALUES (1, lower(hex(randomblob(16))))',
+  ],
 }];
+
+/**
+ * 履歴の世代を改める文。履歴を空にする・置き換えるのと同じトランザクションで実行する。
+ * 判定はブラウザが結果を受け取ってから記録するため、空にする前に始めた判定の結果が後から届いても、
+ * 世代が違えば残さない（ADR-0015）。
+ */
+export const RENEW_HISTORY_EPOCH: Statement = {
+  sql: 'UPDATE chat_history_epoch SET epoch = lower(hex(randomblob(16))) WHERE id = 1',
+};
+const EPOCH_PATTERN = /^[0-9a-f]{32}$/;
 
 export type HistoryRecord =
   | { source: 'intent'; text: string; kind: 'screen' | 'notice'; target: string }
@@ -64,15 +84,31 @@ export class HistoryStore {
     this.now = now;
   }
 
-  /** 1組を追加し、上限を超えた古いものを同じトランザクションで消す。 */
-  async add(record: HistoryRecord): Promise<void> {
+  /** 今の履歴の世代。 */
+  async epoch(): Promise<string> {
+    const [row] = await this.db.query('SELECT epoch FROM chat_history_epoch WHERE id = 1');
+    if (typeof row?.epoch !== 'string') throw new Error('履歴の世代がありません。');
+    return row.epoch;
+  }
+
+  /**
+   * 1組を追加し、上限を超えた古いものを同じトランザクションで消す。世代を渡したときは、今の世代と同じときだけ追加し、
+   * 違えば追加せずにfalseを返す（確かめた後に空にされても、追加の文が世代を確かめるため残らない）。
+   */
+  async add(record: HistoryRecord, epoch?: string): Promise<boolean> {
+    if (epoch !== undefined && epoch !== await this.epoch()) return false;
+    const values = [this.now().toISOString(), record.source === 'intent' ? record.text : null, record.kind, record.target, record.source];
     await this.db.batch([
-      {
-        sql: 'INSERT INTO chat_history (created_at, text, kind, target, source) VALUES (?, ?, ?, ?, ?)',
-        args: [this.now().toISOString(), record.source === 'intent' ? record.text : null, record.kind, record.target, record.source],
-      },
+      epoch === undefined
+        ? { sql: 'INSERT INTO chat_history (created_at, text, kind, target, source) VALUES (?, ?, ?, ?, ?)', args: values }
+        : {
+          sql: `INSERT INTO chat_history (created_at, text, kind, target, source) SELECT ?, ?, ?, ?, ?
+            WHERE EXISTS (SELECT 1 FROM chat_history_epoch WHERE id = 1 AND epoch = ?)`,
+          args: [...values, epoch],
+        },
       { sql: `DELETE FROM chat_history WHERE id NOT IN (SELECT id FROM chat_history ORDER BY id DESC LIMIT ${MAX_HISTORY})` },
     ]);
+    return true;
   }
 
   /** 直近のものを、古い順に返す。 */
@@ -97,14 +133,14 @@ export class HistoryStore {
       .map(({ screen, count }) => ({ screen, count }));
   }
 
-  /** 検証をやり直す明示コマンドからのみ、履歴を空に戻す。 */
+  /** 検証をやり直す明示コマンドからのみ、履歴を空に戻す。世代も同じトランザクションで改める。 */
   async reset(): Promise<void> {
-    await this.db.run('DELETE FROM chat_history');
+    await this.db.batch([{ sql: 'DELETE FROM chat_history' }, RENEW_HISTORY_EPOCH]);
   }
 }
 
 interface HistoryRoutesOptions {
-  store: Pick<HistoryStore, 'add' | 'recent' | 'frequent'>;
+  store: Pick<HistoryStore, 'add' | 'recent' | 'frequent' | 'epoch'>;
   /** 開いてよい画面（判定の許可リストと同じもの）。 */
   screens: readonly string[];
   /** 案内の種類ごとの文。履歴の案内も、今の文で返す。 */
@@ -115,6 +151,7 @@ interface HistoryRoutesOptions {
  * 履歴の読み取りと記録を提供する。判定（/api/intent）は保存せず、結果を表示した画面が記録する
  * （20入力の検証等、画面を通さない判定を、よく使うものに数えないため）。
  * 今の許可リストにない画面・案内（削除した機能等）の履歴は返さない。
+ * 読み取りは履歴とあわせて世代を返し、記録はその世代を付けたものだけを受け付ける（空に戻した後に届いた、前の世代の記録は409）。
  */
 export function createHistoryRoutes({ store, screens, notices }: HistoryRoutesOptions): Hono {
   const routes = new Hono();
@@ -126,7 +163,7 @@ export function createHistoryRoutes({ store, screens, notices }: HistoryRoutesOp
       const message = Object.hasOwn(notices, entry.target) ? notices[entry.target] : undefined;
       return message === undefined ? [] : [{ ...entry, message }];
     });
-    return c.json({ entries });
+    return c.json({ entries, epoch: await store.epoch() });
   });
 
   routes.get('/history/frequent', async (c) => {
@@ -134,20 +171,24 @@ export function createHistoryRoutes({ store, screens, notices }: HistoryRoutesOp
     return c.json({ screens: await store.frequent(screens) });
   });
 
-  // 自然言語の入力と結果（source: intent）か、よく使うものから開いた画面（source: shortcut）を記録する。
+  // 自然言語の入力と結果（source: intent）か、よく使うものから開いた画面（source: shortcut）を、読み込んだときの世代を付けて記録する。
   routes.post('/history', async (c) => {
     const body = await readJson(c);
-    if (!isRecord(body)) invalidInput();
-    if (body.source === 'shortcut' && keysAre(body, ['source', 'target']) && typeof body.target === 'string'
+    if (!isRecord(body) || typeof body.epoch !== 'string' || !EPOCH_PATTERN.test(body.epoch)) invalidInput();
+    let record: HistoryRecord;
+    if (body.source === 'shortcut' && keysAre(body, ['source', 'target', 'epoch']) && typeof body.target === 'string'
         && screens.includes(body.target)) {
-      await store.add({ source: 'shortcut', kind: 'screen', target: body.target });
-      return c.json({ recorded: true }, 201);
+      record = { source: 'shortcut', kind: 'screen', target: body.target };
+    } else {
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      const allowed = body.kind === 'screen' ? screens : body.kind === 'notice' ? Object.keys(notices) : [];
+      if (body.source !== 'intent' || !keysAre(body, ['source', 'text', 'kind', 'target', 'epoch']) || text.length < 1
+          || text.length > MAX_TEXT_LENGTH || typeof body.target !== 'string' || !allowed.includes(body.target)) invalidInput();
+      record = { source: 'intent', text, kind: body.kind as 'screen' | 'notice', target: body.target };
     }
-    const text = typeof body.text === 'string' ? body.text.trim() : '';
-    const allowed = body.kind === 'screen' ? screens : body.kind === 'notice' ? Object.keys(notices) : [];
-    if (body.source !== 'intent' || !keysAre(body, ['source', 'text', 'kind', 'target']) || text.length < 1
-        || text.length > MAX_TEXT_LENGTH || typeof body.target !== 'string' || !allowed.includes(body.target)) invalidInput();
-    await store.add({ source: 'intent', text, kind: body.kind as 'screen' | 'notice', target: body.target });
+    if (!await store.add(record, body.epoch)) {
+      throw new RequestError(409, 'history_reset', '履歴が空に戻されたため、記録しませんでした。画面を読み込み直してください。');
+    }
     return c.json({ recorded: true }, 201);
   });
 

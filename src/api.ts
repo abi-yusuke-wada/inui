@@ -26,7 +26,7 @@ interface AppOptions {
   taskStore: Pick<TaskStore, 'list' | 'add' | 'setDone' | 'setStatus' | 'remove'>;
   boardStore: Pick<BoardStore, 'list' | 'get' | 'create' | 'update' | 'remove'>;
   /** 自然言語UIのやり取りの履歴（ADR-0015）。判定（/api/intent）は保存せず、結果を表示した画面が記録する。 */
-  historyStore: Pick<HistoryStore, 'add' | 'recent' | 'frequent'>;
+  historyStore: Pick<HistoryStore, 'add' | 'recent' | 'frequent' | 'epoch'>;
   routeIntent?: (text: string) => Promise<unknown>;
   /** フィードバックからIssueを作る設定（ADR-0014）。トークンがなければIssueを作らない。 */
   feedback?: FeedbackOptions;

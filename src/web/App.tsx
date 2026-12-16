@@ -101,6 +101,8 @@ export function App() {
   const resultRegion = useRef<HTMLElement>(null);
   const instance = useRef(0);
   const entryId = useRef(0);
+  // 読み込んだ履歴の世代。記録に付けて送る（読み込めていなければ記録しない）。
+  const historyEpoch = useRef<string | null>(null);
   const routeRequest = useLatestRequest();
   // 開いている画面に未保存の変更があるか（ホワイトボード）。画面を消す前に確認する。
   const unsaved = useRef(false);
@@ -133,7 +135,8 @@ export function App() {
     void (async () => {
       try {
         const history = parseHistory(await fetchJson('/api/history', { signal: controller.signal }));
-        const restored = history.flatMap(historyEntries).map((entry) => ({ ...entry, id: ++entryId.current }) as ChatEntry);
+        historyEpoch.current = history.epoch;
+        const restored = history.items.flatMap(historyEntries).map((entry) => ({ ...entry, id: ++entryId.current }) as ChatEntry);
         setEntries((current) => [...restored, ...current].slice(-MAX_ENTRIES));
       } catch { /* 履歴がなくても使える。 */ }
     })();
@@ -160,9 +163,14 @@ export function App() {
     if (log.current && sidebarOpen && logSize > 0) log.current.scrollTop = log.current.scrollHeight;
   }, [logSize, sidebarOpen]);
 
-  /** やり取りをDBの履歴に残す（ADR-0015）。残せなくても画面は使えるため、失敗は案内しない。 */
+  /**
+   * やり取りをDBの履歴に、読み込んだときの世代を付けて残す（ADR-0015）。残せなくても画面は使えるため、失敗は案内しない。
+   * 開いた後に履歴が空に戻された場合（409）も案内せず、読み込み直すまで記録しない。
+   */
   function record(body: { source: 'intent'; text: string; kind: 'screen' | 'notice'; target: string } | { source: 'shortcut'; target: Screen }) {
-    void fetchJson('/api/history', { method: 'POST', body }).catch(() => { /* 履歴がなくても使える。 */ });
+    const epoch = historyEpoch.current;
+    if (epoch === null) return;
+    void fetchJson('/api/history', { method: 'POST', body: { ...body, epoch } }).catch(() => { /* 履歴がなくても使える。 */ });
   }
 
   function addEntry(entry: NewEntry) {

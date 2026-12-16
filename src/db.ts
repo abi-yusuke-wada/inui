@@ -2,7 +2,7 @@ import { migrate, openLocalDatabase, openRemoteDatabase } from '@inui/feature-ki
 import type { Database, Migration, Statement } from '@inui/feature-kit/db';
 import { taskMigrations } from '@inui/feature-tasks/store';
 import { boardMigrations } from '@inui/feature-whiteboard/store';
-import { historyMigrations } from './history.ts';
+import { historyMigrations, RENEW_HISTORY_EPOCH } from './history.ts';
 import { databaseToken } from './db-auth.ts';
 import { dbUrl, DEFAULT_DB_PATH } from './local-config.ts';
 
@@ -53,6 +53,7 @@ const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 /**
  * 業務データ（DATA_TABLESの行）を、写し先の内容と置き換える。削除と追加は1つのトランザクションで行い、
  * 途中で失敗したら写し先を元のままにする。表ごとに写した行数を返す。
+ * 写し先の履歴の世代も同じトランザクションで改め、置き換える前に開いた画面からの記録を受け付けない（ADR-0015）。
  */
 export async function copyData(from: Database, to: Database): Promise<Record<(typeof DATA_TABLES)[number], number>> {
   const statements: Statement[] = DATA_TABLES.map((table) => ({ sql: `DELETE FROM ${table}` }));
@@ -68,6 +69,7 @@ export async function copyData(from: Database, to: Database): Promise<Record<(ty
       });
     }
   }
+  statements.push(RENEW_HISTORY_EPOCH);
   await to.batch(statements);
   return counts;
 }

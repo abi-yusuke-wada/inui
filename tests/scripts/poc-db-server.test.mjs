@@ -130,9 +130,14 @@ test('DBサーバーへ切り替える前のファイルのタスク・ボード
   await new HistoryStore(local).add({ source: 'intent', text: 'ボードを描きたい', kind: 'screen', target: 'whiteboard' });
   await local.close();
   const { url, token } = await startDatabase(t, directory);
-  assert.deepEqual(await restoreBackup(file, { url, authToken: token }), { local_tasks: 1, whiteboards: 1, chat_history: 1 });
   const { db: server } = await openAppDatabase({ url, authToken: token });
   t.after(() => server.close());
+  // 戻すと履歴の世代も改まり、戻す前に開いた画面の記録を受け付けなくなる（sqldでも乱数で作れる）。
+  const before = await new HistoryStore(server).epoch();
+  assert.match(before, /^[0-9a-f]{32}$/);
+  assert.deepEqual(await restoreBackup(file, { url, authToken: token }), { local_tasks: 1, whiteboards: 1, chat_history: 1 });
+  assert.notEqual(await new HistoryStore(server).epoch(), before);
+  assert.equal(await new HistoryStore(server).add({ source: 'shortcut', kind: 'screen', target: 'task_board' }, before), false);
   const tasks = await new TaskStore(server).list();
   assert.deepEqual(tasks.map((item) => [item.id, item.title, item.status]), [[task.id, 'ファイルにあったタスク', 'doing']]);
   const saved = await new BoardStore(server).get(board.id);

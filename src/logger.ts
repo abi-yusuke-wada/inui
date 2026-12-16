@@ -48,7 +48,7 @@ const ERROR_CODES = new Set([
   'invalid_input', 'invalid_content_type', 'body_too_large', 'invalid_host', 'invalid_origin',
   'unavailable', 'invalid_response', 'timeout', 'not_found', 'internal_error',
   'startup_failed', 'db_setup_failed', 'listen_failed', 'shutdown_failed', 'reset_failed',
-  'task_not_found', 'board_not_found', 'invalid_config', 'upstream_auth', 'upstream_unavailable', 'upstream_invalid', 'upstream_timeout',
+  'task_not_found', 'board_not_found', 'history_reset', 'invalid_config', 'upstream_auth', 'upstream_unavailable', 'upstream_invalid', 'upstream_timeout',
   'feedback_unconfigured',
 ]);
 const FIELD_CHECKS: Record<keyof LogFields, (value: unknown) => boolean> = {

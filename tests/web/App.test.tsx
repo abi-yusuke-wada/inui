@@ -92,8 +92,11 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
       assert.ok(condition(), message + '\n表示: ' + document.body.textContent);
     };
     // 自然言語UIが読み込む履歴のAPI（ADR-0015）。テストごとに、以前のやり取り・よく使う画面の順を変えられる。
+    const HISTORY_EPOCH = '0123456789abcdef'.repeat(2);
     interface HistoryFixture {
       entries?: unknown[];
+      /** 履歴の世代。nullなら、履歴を読み込めない（サーバーが失敗を返す）。 */
+      epoch?: string | null;
       screens?: { screen: string; count: number }[];
       /** 画面が記録したやり取り（送った本文）。 */
       recorded?: unknown[];
@@ -106,7 +109,10 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
           history.recorded?.push(JSON.parse(String(options.body)));
           return response({ recorded: true }, 201);
         }
-        if (url.pathname === '/api/history') return response({ entries: history.entries ?? [] });
+        if (url.pathname === '/api/history') {
+          if (history.epoch === null) return response({ error: { code: 'internal_error' } }, 500);
+          return response({ entries: history.entries ?? [], epoch: history.epoch ?? HISTORY_EPOCH });
+        }
         if (url.pathname === '/api/history/frequent') {
           return response({ screens: history.screens ?? ['markdown_view', 'task_board', 'whiteboard'].map((screen) => ({ screen, count: 0 })) });
         }
@@ -573,7 +579,8 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         assert.ok(task);
         await react.act(async () => task.click());
         await waitFor(() => heading('自分のタスク'), 'よく使うものからタスク画面を開きませんでした。');
-        assert.deepEqual(history.recorded, [{ source: 'shortcut', target: 'task_board' }]);
+        // 読み込んだときの世代を付けて記録する（空に戻された後に届いた記録を、サーバーが受け付けないため）。
+        assert.deepEqual(history.recorded, [{ source: 'shortcut', target: 'task_board', epoch: HISTORY_EPOCH }]);
         assert.equal(calls, 0);
         assert.equal(heading('よく使うもの'), false);
         assert.equal(entries().at(-1), '「タスク」を開きました（よく使うものから）。');
@@ -614,7 +621,7 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
           { source: 'intent', text: '開いて', kind: 'notice', target: 'clarify' },
           { source: 'intent', text: '自分のタスクを確認したい', kind: 'screen', target: 'task_board' },
           { source: 'intent', text: 'READMEを読みたい', kind: 'screen', target: 'markdown_view' },
-        ]);
+        ].map((body) => ({ ...body, epoch: HISTORY_EPOCH })));
         // 広い画面では、Escでは畳まず、「×」で畳んで右下のボタンへ戻り、ボタンで開き直すと入力欄へ移る。
         await react.act(async () => document.getElementById('intent-text')?.dispatchEvent(
           new dom.window.KeyboardEvent('keydown', { key: 'Escape', bubbles: true })));
@@ -637,7 +644,7 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
       }, history);
     });
 
-    await suite.test('狭い画面ではチャットを右下のボタンから開き、画面を開いたら閉じ、変換を取り消すEscでは閉じない', async () => {
+    await suite.test('狭い画面ではチャットを右下のボタンから開き、画面を開いたら閉じ、変換を取り消すEscでは閉じない。履歴を読み込めなければ記録しない', async () => {
       const fetchImpl: typeof fetch = async (input) => {
         const url = new URL(String(input), 'http://localhost');
         if (url.pathname === '/api/tasks/local') return response({ tasks: [] });
@@ -648,6 +655,8 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
       Object.defineProperty(dom.window, 'matchMedia', {
         configurable: true, writable: true, value: (query: string) => ({ matches: query === '(max-width: 960px)', media: query }),
       });
+      // 履歴を読み込めないときは、世代が分からないため記録しない（画面は使える）。
+      const history: HistoryFixture = { epoch: null, recorded: [] };
       try {
         await withApp('/', fetchImpl, async () => {
           // 最初は閉じておき、トップのよく使うものを見せる。
@@ -668,7 +677,8 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
           await pressEscape(false);
           assert.equal(document.getElementById('intent-text'), null);
           assert.equal(document.activeElement, toggle());
-        });
+          assert.deepEqual(history.recorded, []);
+        }, history);
       } finally {
         Reflect.deleteProperty(dom.window, 'matchMedia');
       }

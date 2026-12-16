@@ -43,11 +43,15 @@ export interface HistoryItem {
   result: HistoryResult;
 }
 
-/** 以前のやり取り（ADR-0015）。許可した画面・案内だけを受け付け、1件でも形が違えば全体を受け付けない。 */
-export function parseHistory(value: unknown): HistoryItem[] {
-  const entries = isRecord(value) && Object.keys(value).length === 1 ? value.entries : undefined;
-  if (!Array.isArray(entries)) throw new ApiError('invalid');
-  return entries.map((entry): HistoryItem => {
+/**
+ * 以前のやり取りと、履歴の世代（ADR-0015）。許可した画面・案内だけを受け付け、1件でも形が違えば全体を受け付けない。
+ * 世代は、記録するときにそのまま付けて送る（空に戻された後は、前の世代の記録をサーバーが受け付けない）。
+ */
+export function parseHistory(value: unknown): { items: HistoryItem[]; epoch: string } {
+  const entries = isRecord(value) && Object.keys(value).length === 2 ? value.entries : undefined;
+  const epoch = isRecord(value) ? value.epoch : undefined;
+  if (!Array.isArray(entries) || typeof epoch !== 'string' || !/^[0-9a-f]{32}$/.test(epoch)) throw new ApiError('invalid');
+  const items = entries.map((entry): HistoryItem => {
     if (!isRecord(entry)) throw new ApiError('invalid');
     const { kind, target, source } = entry;
     const text = typeof entry.text === 'string' ? entry.text : entry.text === null ? null : undefined;
@@ -62,6 +66,7 @@ export function parseHistory(value: unknown): HistoryItem[] {
     }
     throw new ApiError('invalid');
   });
+  return { items, epoch };
 }
 
 /** よく使う画面と、直近の期間に開いた回数。回数を読めなかったときはnull。 */
