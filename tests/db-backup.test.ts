@@ -165,6 +165,14 @@ test('業務データの表がないファイル（空のファイルや別のSQ
   db.exec('CREATE TABLE notes (body TEXT)');
   db.close();
   await assert.rejects(restoreBackup(other, { path: target }), /タスクとボードの表がありません/);
+  // 今の形のやり取りの履歴の表だけがあるファイルも、タスクとボードを空にしてしまうため戻さない。
+  const historyOnly = join(directory, 'history-only.sqlite');
+  const { db: full } = await openAppDatabase(historyOnly);
+  await new HistoryStore(full).add({ source: 'intent', text: '自分のタスクを確認したい', kind: 'screen', target: 'task_board' });
+  await full.run('DROP TABLE local_tasks');
+  await full.run('DROP TABLE whiteboards');
+  await full.close();
+  await assert.rejects(restoreBackup(historyOnly, { path: target }), /タスクとボードの表がありません/);
   assert.deepEqual(await snapshot(target), before);
   // 表はあるが行のないバックアップは正規のもので、接続先を空にする。
   const blank = join(directory, 'blank.sqlite');

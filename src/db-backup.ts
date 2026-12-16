@@ -56,7 +56,13 @@ const NOT_BACKUP = '指定したバックアップのファイルに、タスク
 const OTHER_SHAPE = '指定したバックアップのファイルの表の形が、タスクとボードの表と違います。正しいファイルか確認してください。';
 
 /**
- * 業務データの表（DATA_TABLES）が1つもないファイルは、バックアップとして扱わない。0バイトのファイルや別のSQLiteのDBも
+ * 戻すかどうかを決める表。どのバックアップにも、タスクかボードの表はある（やり取りの履歴の表は、ない以前の版がある）。
+ * 履歴の表だけのファイルは受け付けない（タスクとボードを空の表で補って写し、接続先のタスクとボードを消してしまうため）。
+ */
+const REQUIRED_TABLES = ['local_tasks', 'whiteboards'] as const satisfies readonly (typeof DATA_TABLES)[number][];
+
+/**
+ * タスクとボードの表（REQUIRED_TABLES）が1つもないファイルは、バックアップとして扱わない。0バイトのファイルや別のSQLiteのDBも
  * SQLiteでは開けるため、マイグレーションで表を補ってから写すと、接続先を空にしてしまう。
  * 表が一部だけの以前の版のファイルは受け付ける（ない表は、マイグレーションで空の表になる）。
  */
@@ -64,7 +70,7 @@ async function checkDataTables(path: string) {
   const db = openLocalDatabase(path);
   try {
     const tables = await db.query(
-      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${DATA_TABLES.map(() => '?').join(', ')})`, [...DATA_TABLES]);
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${REQUIRED_TABLES.map(() => '?').join(', ')})`, [...REQUIRED_TABLES]);
     if (tables.length === 0) throw new Error(NOT_BACKUP);
   } finally { await db.close(); }
 }
