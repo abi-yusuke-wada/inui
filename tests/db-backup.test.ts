@@ -8,7 +8,8 @@ import type { TestContext } from 'node:test';
 import { TaskStore } from '@inui/feature-tasks/store';
 import { BoardStore } from '@inui/feature-whiteboard/store';
 import { restoreBackup, writeBackup } from '../src/db-backup.ts';
-import { configuredDatabase, copyData, openAppDatabase } from '../src/db.ts';
+import { clearData, configuredDatabase, copyData, openAppDatabase } from '../src/db.ts';
+import type { Database } from '@inui/feature-kit/db';
 import { HistoryStore } from '../src/history.ts';
 
 function temporaryDirectory(t: TestContext) {
@@ -136,6 +137,29 @@ test('写す途中で失敗したら、写し先は元のまま残る', async (t
   assert.deepEqual((await kept.query('SELECT title FROM local_tasks')).map((row) => row.title), ['残るはずのタスク']);
   await from.close();
   await kept.close();
+});
+
+test('空に戻すときは、タスク・ボード・やり取りの履歴を1つのトランザクションで消し、途中で失敗したら元のまま残す', async (t) => {
+  const directory = temporaryDirectory(t);
+  const path = join(directory, 'app.sqlite');
+  await filledDatabase(path);
+  const before = await snapshot(path);
+  const { db } = await openAppDatabase(path);
+  t.after(() => db.close());
+  const epoch = await new HistoryStore(db).epoch();
+  // 最後の文で失敗するDB（履歴を消す途中で中断した場合を想定）。表ごとに確定する文（run）は使わせない。
+  const failing: Database = {
+    query: (sql, args) => db.query(sql, args),
+    run: async () => { throw new Error('表ごとに確定しない'); },
+    batch: (statements) => db.batch([...statements, { sql: 'DELETE FROM missing_table' }]),
+    close: async () => {},
+  };
+  await assert.rejects(clearData(failing));
+  assert.deepEqual(await snapshot(path), before);
+  assert.equal(await new HistoryStore(db).epoch(), epoch);
+  await clearData(db);
+  assert.deepEqual(await snapshot(path), { tasks: [], boards: [], history: [] });
+  assert.notEqual(await new HistoryStore(db).epoch(), epoch);
 });
 
 test('ないファイルやDBでないファイルからは戻さず、接続先を変えない', async (t) => {

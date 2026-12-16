@@ -47,6 +47,14 @@ export async function openAppDatabase(target: string | DatabaseTarget): Promise<
   }
 }
 
+/**
+ * 業務データ（DATA_TABLESの行）をすべて空にし、履歴の世代を改める（make app-reset）。1つのトランザクションで行い、
+ * 途中で失敗したら元のままにする（タスクとボードだけが消え、入力した文が残る状態を作らない。ADR-0015）。
+ */
+export async function clearData(db: Database): Promise<void> {
+  await db.batch([...DATA_TABLES.map((table) => ({ sql: `DELETE FROM ${table}` })), RENEW_HISTORY_EPOCH]);
+}
+
 /** 列名を識別子として引用する（列名は自分のDBの表から読んだもの）。 */
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
