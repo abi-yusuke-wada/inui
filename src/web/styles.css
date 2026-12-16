@@ -57,11 +57,6 @@ main { min-height: 66vh; }
 .intent-submit:hover:not(:disabled) { background: var(--green-dark); }
 .intent-submit:disabled { opacity: .35; }
 .input-hint { color: var(--muted); font-size: .76rem; margin: 12px 0 0; }
-.help-panel { margin: 20px 0; padding: 22px; background: #edf1e9; border-radius: 12px; font-size: .85rem; }
-.help-panel > p { margin-bottom: 14px; }
-.example-list { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 18px; }
-.example-list button { border: 1px solid #d2ddcf; border-radius: 8px; background: #fff; padding: 7px 11px; color: #34553c; text-align: left; }
-.example-list span { margin-left: 8px; }
 .result-region { margin-top: 36px; }
 .result-region:empty { margin: 0; }
 .panel { background: #fff; border: 1px solid var(--border); border-radius: 18px; padding: 32px; box-shadow: 0 6px 24px #17392305; }
@@ -133,7 +128,6 @@ main { min-height: 66vh; }
 .chat-sidebar .intent-form { padding: 8px; gap: 8px; border-radius: 12px; box-shadow: none; flex-shrink: 0; margin-top: auto; }
 .chat-sidebar .intent-form textarea { min-height: 48px; }
 .chat-sidebar .input-hint { margin: 0; }
-.chat-sidebar .help-panel { margin: 0; padding: 14px; flex-shrink: 0; }
 .shortcuts { padding: 36px 40px 48px; max-width: 960px; }
 .shortcuts h2 { font-size: 1.15rem; margin-bottom: 16px; }
 .shortcut-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; }

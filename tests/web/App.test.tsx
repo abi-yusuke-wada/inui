@@ -564,7 +564,8 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         assert.equal(document.body.textContent?.includes('YOUR INTENT'), false);
         assert.equal(document.body.textContent?.includes('したいことから、画面へ'), false);
         assert.equal(document.querySelector('footer'), null);
-        assert.ok(button('ヘルプ'));
+        // ヘルプは置かない（トップのよく使うものが入口の例を兼ねる）。
+        assert.equal([...document.querySelectorAll('button')].some((node) => visibleText(node) === 'ヘルプ'), false);
         // チャットは右側に開いた状態で始め、以前のやり取りを読み込む。
         assert.ok(document.querySelector('aside#intent-panel'));
         assert.equal(toggle()?.getAttribute('aria-expanded'), 'true');
@@ -639,13 +640,6 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         await click('チャットを開く');
         assert.equal(document.activeElement?.id, 'intent-text');
         assert.equal(entries().length, 12, '畳んで開き直しても、やり取りは残す');
-        // ヘルプは、畳んでいても開き、共通の入力例を出す。
-        await click('チャットを畳む');
-        await click('ヘルプ');
-        assert.ok(document.querySelector('aside#intent-panel'));
-        assert.equal(button('ヘルプ').getAttribute('aria-expanded'), 'true');
-        assert.deepEqual([...document.querySelectorAll('#help .example-list button')].map(visibleText),
-          ['Markdownを見やすく表示したい', '自分のタスクを確認したい', 'ホワイトボードに絵を描きたい']);
       }, history);
     });
 

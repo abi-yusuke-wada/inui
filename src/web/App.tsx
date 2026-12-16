@@ -25,7 +25,6 @@ const NOTICE_MESSAGES: Record<Notice, string> = {
   unsupported_operation: 'PRのマージ、Issue・PRの作成やクローズ、予定の登録・削除は、この画面では行えません。',
   clarify: '文書・タスク・ホワイトボードのどれを扱いたいか、用件を添えて入力してください。',
 };
-const EXAMPLES = ['Markdownを見やすく表示したい', '自分のタスクを確認したい', 'ホワイトボードに絵を描きたい'];
 type MenuItem = readonly [Screen | 'unsupported_feature', string];
 const MENU: Record<'documents' | 'work', { label: string; items: readonly MenuItem[] }> = {
   documents: { label: '文書', items: [['markdown_view', 'Markdown表示'], ['whiteboard', 'ホワイトボード'], ['unsupported_feature', '文書検索']] },
@@ -82,7 +81,6 @@ function ChatIcon() {
 export function App() {
   const legacy = window.location.pathname.replace(/\/$/, '') === '/legacy';
   const [text, setText] = useState('');
-  const [helpOpen, setHelpOpen] = useState(false);
   const [view, setView] = useState<View>({ kind: 'empty' });
   const [routing, setRouting] = useState(false);
   const [entries, setEntries] = useState<ChatEntry[]>([]);
@@ -285,16 +283,6 @@ export function App() {
       </button>
     </form>
     <p className="input-hint">キーボードでも、お使いの音声入力でも。</p>
-    {helpOpen && <div className="help-panel" id="help">
-      <p>したいことを入力して、入力欄の右の送信ボタン（↑）を押してください。開いた画面は左側に表示されます。よく使う画面は、ロゴの「inui」から戻ったトップで1回で開けます。</p>
-      <div className="example-list">
-        {EXAMPLES.map((example) =>
-          <button type="button" key={example} onClick={() => { setText(example); input.current?.focus(); }}>
-            {example}<span aria-hidden="true">↗</span>
-          </button>)}
-      </div>
-      <a href="/legacy">比較用のメニューから探す</a>
-    </div>}
   </>;
 
   const full = legacy ? view.kind === 'screen' : true;
@@ -305,12 +293,8 @@ export function App() {
       <a className="wordmark" href="/" aria-label="inui ホーム">inui<span className="wordmark-dot">.</span></a>
       {legacy && <span className="header-caption">メニューから探す</span>}
       {legacy && view.kind === 'screen' && <button className="header-link" type="button" onClick={resetMenu}>← メニューに戻る</button>}
-      {legacy
-        ? <a className={'header-link' + (view.kind === 'screen' ? ' header-link-next' : '')} href="/">自然言語入力へ</a>
-        : <button className="header-link" type="button" aria-expanded={helpOpen} aria-controls="help" onClick={() => {
-          setHelpOpen(!helpOpen);
-          if (!helpOpen && !sidebarOpen) openSidebar();
-        }}>ヘルプ</button>}
+      {/* 自然言語UIには、ヘルプを置かない（トップのよく使うものが入口の例を兼ねる。ADR-0015）。 */}
+      {legacy && <a className={'header-link' + (view.kind === 'screen' ? ' header-link-next' : '')} href="/">自然言語入力へ</a>}
       {/* 気づいたことは、どの画面からでもIssueとして送れる（ADR-0014）。 */}
       <button ref={feedbackToggle} className="header-link header-link-next" type="button" aria-expanded={feedbackOpen}
         aria-controls="feedback-panel" onClick={() => { if (feedbackOpen) closeFeedback(); else setFeedbackOpen(true); }}>
