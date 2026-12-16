@@ -58,7 +58,7 @@ test('件名の長さはDBの制約でも守る', async (t) => {
   assert.equal((await store.add('a'.repeat(200))).title.length, 200);
 });
 
-test('看板の列を移し、Todoのチェックは完了と未着手の切り替えにする', async (t) => {
+test('看板の列を移し、完了の指定は完了と未着手の切り替えにする', async (t) => {
   const store = await memoryStore(t);
   const task = await store.add('レビューする');
   assert.equal(task.status, 'todo');

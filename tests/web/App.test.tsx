@@ -129,8 +129,8 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         if (url.pathname.startsWith('/api/tasks/local/') && options?.method === 'PATCH') {
           const task = tasks.find((item) => url.pathname.endsWith(item.id));
           assert.ok(task);
-          task.done = (JSON.parse(String(options.body)) as { done: boolean }).done;
-          task.status = task.done ? 'done' : 'todo';
+          task.status = (JSON.parse(String(options.body)) as { status: LocalTask['status'] }).status;
+          task.done = task.status === 'done';
           return response({ task });
         }
         throw new Error('想定外のAPI: ' + url.pathname);
@@ -156,13 +156,21 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         await react.act(async () => resolveAdd?.(new Response()));
         await waitFor(() => document.body.textContent?.includes('ADRの下書きを書く') === true && field('追加するタスク').value === '',
           '追加したタスクが表示されませんでした。');
-        await react.act(async () => (field('ADRの下書きを書く') as HTMLInputElement).click());
-        await waitFor(() => (field('ADRの下書きを書く') as HTMLInputElement).checked, '完了の状態が保存されませんでした。');
+        // 表示の切り替えはなく、追加したタスクは看板のTo doの列に並ぶ。完了は列を移して行う。
+        assert.equal([...document.querySelectorAll('button')].some((node) => visibleText(node) === 'Todo'), false);
+        const column = (label: string) => document.querySelector(`section[aria-label^="${label}（"]`);
+        assert.match(column('To do')?.textContent ?? '', /ADRの下書きを書く/);
+        for (const label of ['Doing', 'Done']) {
+          const move = [...document.querySelectorAll('button')].find((node) => node.getAttribute('aria-label') === `「ADRの下書きを書く」を${label}へ移動`);
+          assert.ok(move);
+          await react.act(async () => move.click());
+          await waitFor(() => /ADRの下書きを書く/.test(column(label)?.textContent ?? ''), `${label}の列へ移せませんでした。`);
+        }
         assert.equal(addCalls, 1);
       });
     });
 
-    await suite.test('タスクをTodoと看板で切り替え、看板では移動ボタンとドラッグで列を移し、連携先は参照のみにする', async () => {
+    await suite.test('タスクを看板で表示し、移動ボタンとドラッグで列を移す', async () => {
       const tasks: LocalTask[] = [
         { id: '00000000-0000-4000-8000-0000000000a1', title: '設計を書く', status: 'todo', done: false, createdAt: '2026-11-16T00:00:00.000Z' },
         { id: '00000000-0000-4000-8000-0000000000a2', title: 'レビューする', status: 'doing', done: false, createdAt: '2026-11-16T00:00:01.000Z' },
@@ -182,16 +190,11 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         }
         throw new Error('想定外のAPI: ' + url.pathname);
       };
-      dom.window.localStorage.removeItem('inui.tasks.view');
       const column = (label: string) => document.querySelector(`section[aria-label^="${label}（"]`);
       await withApp('/legacy', fetchImpl, async () => {
         await click('仕事');
         await click('タスク');
         await waitFor(() => document.body.textContent?.includes('設計を書く') === true, 'タスクを表示しませんでした。');
-        assert.equal(button('Todo').getAttribute('aria-pressed'), 'true');
-        assert.equal(column('To do'), null);
-        await click('看板');
-        assert.equal(dom.window.localStorage.getItem('inui.tasks.view'), 'kanban');
         assert.match(column('To do')?.textContent ?? '', /設計を書く/);
         assert.match(column('Doing')?.textContent ?? '', /レビューする/);
         const move = [...document.querySelectorAll('button')].find((node) => node.getAttribute('aria-label') === '「設計を書く」をDoingへ移動');
@@ -215,14 +218,6 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         await waitFor(() => /レビューする/.test(column('Done')?.textContent ?? ''), 'ドラッグで列を移せませんでした。');
         assert.deepEqual(patches, [{ status: 'doing' }, { status: 'done' }]);
       });
-      // 次に開いたときは、最後に選んだ看板の表示から始める。
-      await withApp('/legacy', fetchImpl, async () => {
-        await click('仕事');
-        await click('タスク');
-        await waitFor(() => column('Done') !== null, '前回の表示を覚えていませんでした。');
-        assert.equal(button('看板').getAttribute('aria-pressed'), 'true');
-      });
-      dom.window.localStorage.removeItem('inui.tasks.view');
     });
 
     await suite.test('旧形式のメニューからMarkdown表示を開き、選んだファイルを送信せずに無害化して表示する', async () => {
@@ -527,13 +522,15 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
       const toggle = () => document.querySelector<HTMLButtonElement>('.chat-toggle');
       const entries = () => [...document.querySelectorAll('.chat-entry')].map(visibleText);
       await withApp('/', fetchImpl, async () => {
-        // 最初は入力欄を画面の中央に出し、右下のボタンはまだ出さない。
-        assert.equal(heading('今日は、何をしますか？'), true);
+        // 最初は入力欄を画面の中央に出し、右下のボタンはまだ出さない。入力欄の上に見出しや説明は出さない。
+        assert.equal(heading('自然言語入力'), true);
+        assert.equal(document.querySelector('h1')?.classList.contains('visually-hidden'), true);
+        assert.equal(document.body.textContent?.includes('YOUR INTENT'), false);
+        assert.equal(document.body.textContent?.includes('したいことから、画面へ'), false);
         assert.equal(toggle(), null);
         await change('したいこと', '開いて');
         await click('画面を開く');
         await waitFor(() => heading('もう少し詳しく教えてください'), '曖昧な入力の案内を表示しませんでした。');
-        assert.equal(heading('ほかに、したいことはありますか？'), true);
         assert.equal(field('したいこと').value, '', '送信した文は入力欄から消して履歴に残す');
         await change('したいこと', '自分のタスクを確認したい');
         await click('画面を開く');

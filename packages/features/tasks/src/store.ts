@@ -68,7 +68,7 @@ export class TaskStore {
     return row ? toTask(row) : undefined;
   }
 
-  /** Todo表示のチェック。完了にするとdone、外すとtodoへ戻す。 */
+  /** 完了の指定。完了にするとdone、外すとtodoへ戻す（画面は列だけを送るが、APIの互換のため残す）。 */
   setDone(id: string, done: boolean): Promise<LocalTask | undefined> {
     return this.setStatus(id, done ? 'done' : 'todo');
   }
