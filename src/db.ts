@@ -2,7 +2,7 @@ import { migrate, openLocalDatabase, openRemoteDatabase } from '@inui/feature-ki
 import type { Database, Migration, Statement } from '@inui/feature-kit/db';
 import { taskMigrations } from '@inui/feature-tasks/store';
 import { boardMigrations } from '@inui/feature-whiteboard/store';
-import { historyMigrations, RENEW_HISTORY_EPOCH } from './history.ts';
+import { HistoryStore, historyMigrations, RENEW_HISTORY_EPOCH } from './history.ts';
 import { databaseToken } from './db-auth.ts';
 import { dbUrl, DEFAULT_DB_PATH } from './local-config.ts';
 
@@ -55,6 +55,8 @@ export async function clearData(db: Database): Promise<void> {
   await db.batch([...DATA_TABLES.map((table) => ({ sql: `DELETE FROM ${table}` })), RENEW_HISTORY_EPOCH]);
 }
 
+export const CHANGED_WHILE_READING = '写す元のデータが、読み取りの途中で空に戻されたか置き換えられました。もう一度実行してください。';
+
 /** 列名を識別子として引用する（列名は自分のDBの表から読んだもの）。 */
 const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
 
@@ -62,10 +64,13 @@ const quote = (name: string) => `"${name.replaceAll('"', '""')}"`;
  * 業務データ（DATA_TABLESの行）を、写し先の内容と置き換える。削除と追加は1つのトランザクションで行い、
  * 途中で失敗したら写し先を元のままにする。表ごとに写した行数を返す。
  * 写し先の履歴の世代も同じトランザクションで改め、置き換える前に開いた画面からの記録を受け付けない（ADR-0015）。
+ * 写す元は表ごとに読むため、読む前と後で写す元の世代を比べ、その間に空に戻された・置き換えられた場合は写さずに失敗する
+ * （空に戻す前のタスク・ボードと、空に戻した後の履歴を1つのバックアップにしない）。
  */
 export async function copyData(from: Database, to: Database): Promise<Record<(typeof DATA_TABLES)[number], number>> {
   const statements: Statement[] = DATA_TABLES.map((table) => ({ sql: `DELETE FROM ${table}` }));
   const counts = {} as Record<(typeof DATA_TABLES)[number], number>;
+  const epoch = await new HistoryStore(from).epoch();
   for (const table of DATA_TABLES) {
     const rows = await from.query(`SELECT * FROM ${table}`);
     counts[table] = rows.length;
@@ -77,6 +82,7 @@ export async function copyData(from: Database, to: Database): Promise<Record<(ty
       });
     }
   }
+  if (await new HistoryStore(from).epoch() !== epoch) throw new Error(CHANGED_WHILE_READING);
   statements.push(RENEW_HISTORY_EPOCH);
   await to.batch(statements);
   return counts;

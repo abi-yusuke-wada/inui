@@ -142,7 +142,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.exitCode = 1;
     }
   } catch (error) {
-    const known = error instanceof Error && /^(同じ名前の|指定したバックアップ|INUI_DB_URLには)/.test(error.message);
+    const known = error instanceof Error && /^(同じ名前の|指定したバックアップ|INUI_DB_URLには|写す元のデータが)/.test(error.message);
     console.error(known ? (error as Error).message
       : 'バックアップ・戻す処理を完了できませんでした。DBサーバーが起動しているか、ファイルが正しいかを確認してください。');
     process.exitCode = 1;

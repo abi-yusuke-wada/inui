@@ -8,7 +8,7 @@ import type { TestContext } from 'node:test';
 import { TaskStore } from '@inui/feature-tasks/store';
 import { BoardStore } from '@inui/feature-whiteboard/store';
 import { restoreBackup, writeBackup } from '../src/db-backup.ts';
-import { clearData, configuredDatabase, copyData, openAppDatabase } from '../src/db.ts';
+import { CHANGED_WHILE_READING, clearData, configuredDatabase, copyData, openAppDatabase } from '../src/db.ts';
 import type { Database } from '@inui/feature-kit/db';
 import { HistoryStore } from '../src/history.ts';
 
@@ -137,6 +137,33 @@ test('写す途中で失敗したら、写し先は元のまま残る', async (t
   assert.deepEqual((await kept.query('SELECT title FROM local_tasks')).map((row) => row.title), ['残るはずのタスク']);
   await from.close();
   await kept.close();
+});
+
+test('写す元を読む途中で空に戻された・置き換えられたら、前後の内容を混ぜて写さずに失敗し、写し先を元のまま残す', async (t) => {
+  const directory = temporaryDirectory(t);
+  const source = join(directory, 'app.sqlite');
+  await filledDatabase(source);
+  const { db: from } = await openAppDatabase(source);
+  t.after(() => from.close());
+  const target = join(directory, 'target.sqlite');
+  const { db: kept } = await openAppDatabase(target);
+  t.after(() => kept.close());
+  await new TaskStore(kept).add('残るはずのタスク');
+  // タスクとボードを読んだ後、履歴を読む前に、運用コマンドが写す元を空に戻す。
+  let cleared = false;
+  const racing: Database = {
+    query: async (sql, args) => {
+      if (!cleared && sql === 'SELECT * FROM chat_history') { cleared = true; await clearData(from); }
+      return from.query(sql, args);
+    },
+    run: (sql, args) => from.run(sql, args),
+    batch: (statements) => from.batch(statements),
+    close: async () => {},
+  };
+  await assert.rejects(copyData(racing, kept), { message: CHANGED_WHILE_READING });
+  assert.equal(cleared, true);
+  assert.deepEqual((await kept.query('SELECT title FROM local_tasks')).map((row) => row.title), ['残るはずのタスク']);
+  assert.deepEqual(await kept.query('SELECT id FROM chat_history'), []);
 });
 
 test('空に戻すときは、タスク・ボード・やり取りの履歴を1つのトランザクションで消し、途中で失敗したら元のまま残す', async (t) => {
