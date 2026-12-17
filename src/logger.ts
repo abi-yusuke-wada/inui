@@ -35,7 +35,7 @@ const METHODS = new Set(['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIO
 const ROUTES = new Set([
   '/', '/legacy', '/app.js', '/app.css', '/assets/*', '/api/health', '/api/intent',
   '/api/tasks/local', '/api/tasks/local/:id',
-  '/api/whiteboards', '/api/whiteboards/:id', '/api/feedback', '/excalidraw/*', 'other',
+  '/api/whiteboards', '/api/whiteboards/:id', '/api/feedback', '/api/history', '/api/history/frequent', '/excalidraw/*', 'other',
 ]);
 // IDやファイル名を含む経路は、値を落とした固定の経路名へまとめる。
 const PATTERNS: [RegExp, string][] = [
@@ -48,7 +48,7 @@ const ERROR_CODES = new Set([
   'invalid_input', 'invalid_content_type', 'body_too_large', 'invalid_host', 'invalid_origin',
   'unavailable', 'invalid_response', 'timeout', 'not_found', 'internal_error',
   'startup_failed', 'db_setup_failed', 'listen_failed', 'shutdown_failed', 'reset_failed',
-  'task_not_found', 'board_not_found', 'invalid_config', 'upstream_auth', 'upstream_unavailable', 'upstream_invalid', 'upstream_timeout',
+  'task_not_found', 'board_not_found', 'history_reset', 'invalid_config', 'upstream_auth', 'upstream_unavailable', 'upstream_invalid', 'upstream_timeout',
   'feedback_unconfigured',
 ]);
 const FIELD_CHECKS: Record<keyof LogFields, (value: unknown) => boolean> = {

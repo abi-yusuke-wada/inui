@@ -6,6 +6,7 @@ import { createApp } from './api.ts';
 import { configuredDatabase, openAppDatabase } from './db.ts';
 import type { DatabaseTarget } from './db.ts';
 import { readFeedbackToken } from './feedback.ts';
+import { HistoryStore } from './history.ts';
 import { APP_NAME, appPort, buildId, databaseId } from './local-config.ts';
 import { createLogger, logLevel } from './logger.ts';
 import type { Logger } from './logger.ts';
@@ -40,7 +41,8 @@ async function start(logger: Logger, build: string): Promise<void> {
   const feedback = readFeedbackToken();
   if (feedback.invalid) logger.warn('feedback_disabled', { error_code: 'invalid_config' });
   const app = createApp({
-    taskStore: new TaskStore(db), boardStore: new BoardStore(db), feedback: feedback.token === undefined ? {} : { token: feedback.token }, port, logger,
+    taskStore: new TaskStore(db), boardStore: new BoardStore(db), historyStore: new HistoryStore(db),
+    feedback: feedback.token === undefined ? {} : { token: feedback.token }, port, logger,
   });
   for (const [route, [filename, contentType]] of Object.entries(assets)) {
     app.get(route, async (c) => {

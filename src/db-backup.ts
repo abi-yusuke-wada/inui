@@ -56,7 +56,13 @@ const NOT_BACKUP = '指定したバックアップのファイルに、タスク
 const OTHER_SHAPE = '指定したバックアップのファイルの表の形が、タスクとボードの表と違います。正しいファイルか確認してください。';
 
 /**
- * 業務データの表（DATA_TABLES）が1つもないファイルは、バックアップとして扱わない。0バイトのファイルや別のSQLiteのDBも
+ * 戻すかどうかを決める表。どのバックアップにも、タスクかボードの表はある（やり取りの履歴の表は、ない以前の版がある）。
+ * 履歴の表だけのファイルは受け付けない（タスクとボードを空の表で補って写し、接続先のタスクとボードを消してしまうため）。
+ */
+const REQUIRED_TABLES = ['local_tasks', 'whiteboards'] as const satisfies readonly (typeof DATA_TABLES)[number][];
+
+/**
+ * タスクとボードの表（REQUIRED_TABLES）が1つもないファイルは、バックアップとして扱わない。0バイトのファイルや別のSQLiteのDBも
  * SQLiteでは開けるため、マイグレーションで表を補ってから写すと、接続先を空にしてしまう。
  * 表が一部だけの以前の版のファイルは受け付ける（ない表は、マイグレーションで空の表になる）。
  */
@@ -64,7 +70,7 @@ async function checkDataTables(path: string) {
   const db = openLocalDatabase(path);
   try {
     const tables = await db.query(
-      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${DATA_TABLES.map(() => '?').join(', ')})`, [...DATA_TABLES]);
+      `SELECT name FROM sqlite_master WHERE type = 'table' AND name IN (${REQUIRED_TABLES.map(() => '?').join(', ')})`, [...REQUIRED_TABLES]);
     if (tables.length === 0) throw new Error(NOT_BACKUP);
   } finally { await db.close(); }
 }
@@ -116,7 +122,7 @@ export async function restoreBackup(file: string, target: DatabaseTarget) {
 
 /** 件数を、利用者向けの文にする。 */
 function describe(counts: Record<string, number>): string {
-  return `自分のタスク${counts.local_tasks ?? 0}件、ボード${counts.whiteboards ?? 0}枚`;
+  return `自分のタスク${counts.local_tasks ?? 0}件、ボード${counts.whiteboards ?? 0}枚、やり取りの履歴${counts.chat_history ?? 0}件`;
 }
 
 // make db-backup・make db-restore から使う。接続先の値や例外の本文は表示しない。
@@ -136,7 +142,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.exitCode = 1;
     }
   } catch (error) {
-    const known = error instanceof Error && /^(同じ名前の|指定したバックアップ|INUI_DB_URLには)/.test(error.message);
+    const known = error instanceof Error && /^(同じ名前の|指定したバックアップ|INUI_DB_URLには|写す元のデータが)/.test(error.message);
     console.error(known ? (error as Error).message
       : 'バックアップ・戻す処理を完了できませんでした。DBサーバーが起動しているか、ファイルが正しいかを確認してください。');
     process.exitCode = 1;

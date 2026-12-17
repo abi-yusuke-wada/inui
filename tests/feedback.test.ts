@@ -4,6 +4,7 @@ import type { TestContext } from 'node:test';
 import { TaskStore } from '@inui/feature-tasks/server';
 import { BoardStore } from '@inui/feature-whiteboard/server';
 import { createApp } from '../src/api.ts';
+import { HistoryStore } from '../src/history.ts';
 import { openAppDatabase } from '../src/db.ts';
 import { feedbackIssueBody, readFeedbackToken } from '../src/feedback.ts';
 import { createLogger } from '../src/logger.ts';
@@ -31,7 +32,7 @@ async function harness(t: TestContext, feedback: Parameters<typeof createApp>[0]
   const records: Record<string, unknown>[] = [];
   const logger = createLogger({ level: 'debug', write: (line) => { records.push(JSON.parse(line) as Record<string, unknown>); } });
   const app = createApp({
-    taskStore: new TaskStore(db), boardStore: new BoardStore(db), routeIntent: async () => null, feedback, logger,
+    taskStore: new TaskStore(db), boardStore: new BoardStore(db), historyStore: new HistoryStore(db), routeIntent: async () => null, feedback, logger,
   });
   return {
     records,

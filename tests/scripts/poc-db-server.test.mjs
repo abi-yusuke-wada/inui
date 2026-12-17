@@ -111,12 +111,13 @@ test('本体のDBサーバーに保存したタスクとボードは、アプリ
   await app.stop();
 });
 
-test('DBサーバーへ切り替える前のファイルのタスクとボードを、db-restoreの処理で実際のDBサーバーへ写せる', { skip }, async (t) => {
+test('DBサーバーへ切り替える前のファイルのタスク・ボード・やり取りの履歴を、db-restoreの処理で実際のDBサーバーへ写せる', { skip }, async (t) => {
   assert.ok(SQLD, 'sqldがありません。CIでは開発環境（nix develop）にsqldを入れてください。');
   const { openAppDatabase } = await import('../../src/db.ts');
   const { restoreBackup } = await import('../../src/db-backup.ts');
   const { TaskStore } = await import('../../packages/features/tasks/src/store.ts');
   const { BoardStore } = await import('../../packages/features/whiteboard/src/store.ts');
+  const { HistoryStore } = await import('../../src/history.ts');
   const directory = mkdtempSync(join(tmpdir(), 'inui-sqld-restore-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   // 切り替える前の .local-poc/app.sqlite にあたるファイル。
@@ -126,14 +127,24 @@ test('DBサーバーへ切り替える前のファイルのタスクとボード
   await new TaskStore(local).setStatus(task.id, 'doing');
   const board = await new BoardStore(local).create('ファイルにあったボード');
   await new BoardStore(local).update(board.id, { scene: { elements: [{ id: 'e1', type: 'ellipse' }], files: {}, appState: {} } });
+  await new HistoryStore(local).add({ source: 'intent', text: 'ボードを描きたい', kind: 'screen', target: 'whiteboard' });
   await local.close();
   const { url, token } = await startDatabase(t, directory);
-  assert.deepEqual(await restoreBackup(file, { url, authToken: token }), { local_tasks: 1, whiteboards: 1 });
   const { db: server } = await openAppDatabase({ url, authToken: token });
   t.after(() => server.close());
+  // 戻すと履歴の世代も改まり、戻す前に開いた画面の記録を受け付けなくなる（sqldでも乱数で作れる）。
+  const before = await new HistoryStore(server).epoch();
+  assert.match(before, /^[0-9a-f]{32}$/);
+  assert.deepEqual(await restoreBackup(file, { url, authToken: token }), { local_tasks: 1, whiteboards: 1, chat_history: 1 });
+  assert.notEqual(await new HistoryStore(server).epoch(), before);
+  assert.equal(await new HistoryStore(server).add({ source: 'shortcut', kind: 'screen', target: 'task_board' }, before), false);
   const tasks = await new TaskStore(server).list();
   assert.deepEqual(tasks.map((item) => [item.id, item.title, item.status]), [[task.id, 'ファイルにあったタスク', 'doing']]);
   const saved = await new BoardStore(server).get(board.id);
   assert.equal(saved?.name, 'ファイルにあったボード');
   assert.deepEqual(saved?.scene.elements, [{ id: 'e1', type: 'ellipse' }]);
+  const history = await new HistoryStore(server).recent();
+  assert.deepEqual(history.map((entry) => [entry.text, entry.kind, entry.target, entry.source]), [['ボードを描きたい', 'screen', 'whiteboard', 'intent']]);
+  assert.deepEqual(await new HistoryStore(server).frequent(['markdown_view', 'task_board', 'whiteboard']),
+    [{ screen: 'whiteboard', count: 1 }, { screen: 'markdown_view', count: 0 }, { screen: 'task_board', count: 0 }]);
 });
