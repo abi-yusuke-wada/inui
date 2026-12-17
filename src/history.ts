@@ -12,7 +12,8 @@ const MAX_TEXT_LENGTH = 2000;
 
 /**
  * 自然言語UIのやり取りの履歴（ADR-0015）。1行に、入力した文と結果（開いた画面か案内）を1組で保存する。
- * よく使うものから画面を開いた場合は、文を持たない（source が shortcut）。接続のエラー等、結果のないものは保存しない。
+ * よく使うものから画面を開いた場合（source が shortcut）と、判定できなかったときの候補から画面を開いた場合（source が
+ * suggestion）は、文を持たない。接続のエラー等、結果のないものは保存しない。
  */
 export const historyMigrations: readonly Migration[] = [{
   id: 'history/001-chat-history',
@@ -36,6 +37,26 @@ export const historyMigrations: readonly Migration[] = [{
     ) STRICT`,
     'INSERT OR IGNORE INTO chat_history_epoch (id, epoch) VALUES (1, lower(hex(randomblob(16))))',
   ],
+}, {
+  // 判定できなかったときの候補から開いた画面（source: suggestion）を残せるようにする。SQLiteでは表の制約を変えられないため、
+  // 同じ定義に suggestion を加えた表を作って行を写し、置き換える（migrateが1つのトランザクションで実行する）。
+  id: 'history/003-suggestion-source',
+  up: [
+    `CREATE TABLE chat_history_next (
+      id INTEGER PRIMARY KEY,
+      created_at TEXT NOT NULL,
+      text TEXT CHECK(text IS NULL OR length(text) BETWEEN 1 AND ${MAX_TEXT_LENGTH}),
+      kind TEXT NOT NULL CHECK(kind IN ('screen', 'notice')),
+      target TEXT NOT NULL,
+      source TEXT NOT NULL CHECK(source IN ('intent', 'shortcut', 'suggestion')),
+      CHECK((source = 'intent') = (text IS NOT NULL)),
+      CHECK(source = 'intent' OR kind = 'screen')
+    ) STRICT`,
+    `INSERT INTO chat_history_next (id, created_at, text, kind, target, source)
+      SELECT id, created_at, text, kind, target, source FROM chat_history`,
+    'DROP TABLE chat_history',
+    'ALTER TABLE chat_history_next RENAME TO chat_history',
+  ],
 }];
 
 /**
@@ -50,7 +71,7 @@ const EPOCH_PATTERN = /^[0-9a-f]{32}$/;
 
 export type HistoryRecord =
   | { source: 'intent'; text: string; kind: 'screen' | 'notice'; target: string }
-  | { source: 'shortcut'; kind: 'screen'; target: string };
+  | { source: 'shortcut' | 'suggestion'; kind: 'screen'; target: string };
 
 export interface HistoryEntry {
   id: number;
@@ -58,7 +79,7 @@ export interface HistoryEntry {
   text: string | null;
   kind: 'screen' | 'notice';
   target: string;
-  source: 'intent' | 'shortcut';
+  source: 'intent' | 'shortcut' | 'suggestion';
 }
 
 export interface ScreenUsage {
@@ -120,7 +141,7 @@ export class HistoryStore {
 
   /**
    * 渡した画面を、直近の期間に開いた回数の多い順に並べる。同じ回数なら最近開いた順、
-   * 期間内に開いていない画面は渡した順で後ろに置く。
+   * 期間内に開いていない画面は渡した順で後ろに置く。入力・よく使うもの・候補のどれから開いた画面も数える。
    */
   async frequent(screens: readonly string[]): Promise<ScreenUsage[]> {
     const since = new Date(this.now().getTime() - FREQUENT_DAYS * 24 * 60 * 60 * 1000).toISOString();
@@ -171,14 +192,15 @@ export function createHistoryRoutes({ store, screens, notices }: HistoryRoutesOp
     return c.json({ screens: await store.frequent(screens) });
   });
 
-  // 自然言語の入力と結果（source: intent）か、よく使うものから開いた画面（source: shortcut）を、読み込んだときの世代を付けて記録する。
+  // 自然言語の入力と結果（source: intent）か、よく使うもの・判定できなかったときの候補から開いた画面（source: shortcut・suggestion）を、
+  // 読み込んだときの世代を付けて記録する。
   routes.post('/history', async (c) => {
     const body = await readJson(c);
     if (!isRecord(body) || typeof body.epoch !== 'string' || !EPOCH_PATTERN.test(body.epoch)) invalidInput();
     let record: HistoryRecord;
-    if (body.source === 'shortcut' && keysAre(body, ['source', 'target', 'epoch']) && typeof body.target === 'string'
-        && screens.includes(body.target)) {
-      record = { source: 'shortcut', kind: 'screen', target: body.target };
+    if ((body.source === 'shortcut' || body.source === 'suggestion') && keysAre(body, ['source', 'target', 'epoch'])
+        && typeof body.target === 'string' && screens.includes(body.target)) {
+      record = { source: body.source, kind: 'screen', target: body.target };
     } else {
       const text = typeof body.text === 'string' ? body.text.trim() : '';
       const allowed = body.kind === 'screen' ? screens : body.kind === 'notice' ? Object.keys(notices) : [];

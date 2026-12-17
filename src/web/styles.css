@@ -154,6 +154,11 @@ main { min-height: 66vh; }
 .chat-inui .loading-line { margin: 0; }
 .chat-error { color: #8b382b; }
 .chat-error .button { margin-top: 8px; min-height: 36px; padding: 6px 14px; }
+/* 判定できなかったときの候補。吹き出しと同じ色にならないよう、ボタンは白地にする。 */
+.chat-suggestions { border: 0; margin: 8px 0 0; padding: 0; min-width: 0; }
+.chat-suggestions legend { padding: 0; color: var(--muted); font-size: .8rem; }
+.chat-suggestion-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.chat-suggestions .button { min-height: 34px; padding: 5px 12px; background: #fff; }
 /* 狭い画面では、チャットを右側に並べず、右下のボタンから開くパネルにする（App.tsxのNARROWと同じ幅）。 */
 @media (max-width: 960px) {
   .app-shell-chat.sidebar-open .workspace { grid-template-columns: minmax(0, 1fr); }

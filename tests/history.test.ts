@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import type { TestContext } from 'node:test';
+import { migrate, openLocalDatabase } from '@inui/feature-kit/db';
 import { TaskStore } from '@inui/feature-tasks/server';
 import { BoardStore } from '@inui/feature-whiteboard/server';
 import { createApp } from '../src/api.ts';
 import { copyData, openAppDatabase } from '../src/db.ts';
-import { HistoryStore, MAX_HISTORY } from '../src/history.ts';
+import { HistoryStore, historyMigrations, MAX_HISTORY } from '../src/history.ts';
 import type { HistoryStore as HistoryStoreType } from '../src/history.ts';
 import { createLogger } from '../src/logger.ts';
 
@@ -54,6 +55,38 @@ test('文のない入力や、案内を「よく使うもの」から開いた�
   await assert.rejects(db.run("INSERT INTO chat_history (created_at, text, kind, target, source) VALUES ('2026-12-16T00:00:00.000Z', NULL, 'screen', 'task_board', 'intent')"));
   await assert.rejects(db.run("INSERT INTO chat_history (created_at, text, kind, target, source) VALUES ('2026-12-16T00:00:00.000Z', NULL, 'notice', 'clarify', 'shortcut')"));
   await assert.rejects(db.run("INSERT INTO chat_history (created_at, text, kind, target, source) VALUES ('2026-12-16T00:00:00.000Z', '', 'screen', 'task_board', 'intent')"));
+});
+
+test('候補の記録がない版の履歴の表を、行と世代と制約を保ったまま、候補から開いた画面も残せる表に置き換える', async (t) => {
+  const db = openLocalDatabase(':memory:');
+  t.after(() => db.close());
+  await migrate(db, historyMigrations.slice(0, 2));
+  const insert = (values: string) => db.run(`INSERT INTO chat_history (created_at, text, kind, target, source) VALUES ${values}`);
+  await insert("('2026-12-16T00:00:00.000Z', '開いて', 'notice', 'clarify', 'intent')");
+  await insert("('2026-12-16T00:00:01.000Z', NULL, 'screen', 'whiteboard', 'shortcut')");
+  await assert.rejects(insert("('2026-12-16T00:00:02.000Z', NULL, 'screen', 'task_board', 'suggestion')"));
+  const epoch = await new HistoryStore(db).epoch();
+  assert.deepEqual(await migrate(db, historyMigrations), ['history/003-suggestion-source']);
+  const store = new HistoryStore(db);
+  assert.deepEqual((await store.recent()).map(({ id, text, kind, target, source }) => ({ id, text, kind, target, source })), [
+    { id: 1, text: '開いて', kind: 'notice', target: 'clarify', source: 'intent' },
+    { id: 2, text: null, kind: 'screen', target: 'whiteboard', source: 'shortcut' },
+  ]);
+  assert.equal(await store.epoch(), epoch);
+  assert.equal(await store.add({ source: 'suggestion', kind: 'screen', target: 'task_board' }, epoch), true);
+  const added = (await store.recent()).at(-1);
+  assert.deepEqual(added && { id: added.id, text: added.text, kind: added.kind, target: added.target, source: added.source },
+    { id: 3, text: null, kind: 'screen', target: 'task_board', source: 'suggestion' });
+  // 文を持つ候補、案内を候補から開いた形、知らない出どころは、置き換えた後も受け付けない。
+  await assert.rejects(insert("('2026-12-16T00:00:03.000Z', 'ボード', 'screen', 'whiteboard', 'suggestion')"));
+  await assert.rejects(insert("('2026-12-16T00:00:03.000Z', NULL, 'notice', 'clarify', 'suggestion')"));
+  await assert.rejects(insert("('2026-12-16T00:00:03.000Z', NULL, 'screen', 'whiteboard', 'other')"));
+  await assert.rejects(insert("('2026-12-16T00:00:03.000Z', NULL, 'screen', 'whiteboard', 'intent')"));
+  const tables = await db.query("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name LIKE 'chat_history%' ORDER BY name");
+  assert.deepEqual(tables.map((row) => row.name), ['chat_history', 'chat_history_epoch']);
+  assert.match(String(tables[0]?.sql), /\) STRICT$/);
+  // もう一度適用しても何もしない。
+  assert.deepEqual(await migrate(db, historyMigrations), []);
 });
 
 test('よく使う画面は、直近30日に開いた回数の多い順、同じ回数なら最近開いた順にし、開いていない画面は既定の順で後ろに置く', async (t) => {
@@ -110,6 +143,7 @@ test('画面が記録した入力と結果を返し、案内は今の文で返�
     { source: 'intent', text: '  自分のタスクを確認したい  ', kind: 'screen', target: 'task_board' },
     { source: 'intent', text: '開いて', kind: 'notice', target: 'clarify' },
     { source: 'shortcut', target: 'whiteboard' },
+    { source: 'suggestion', target: 'markdown_view' },
   ];
   for (const body of records) assert.equal((await send('POST', '/api/history', { ...body, epoch: current })).status, 201, JSON.stringify(body));
   const response = await get('/api/history');
@@ -120,9 +154,11 @@ test('画面が記録した入力と結果を返し、案内は今の文で返�
     { text: '開いて', kind: 'notice', target: 'clarify', source: 'intent',
       message: '目的を特定できませんでした。文書・タスク・ホワイトボードのどれを扱いたいか入力してください。' },
     { text: null, kind: 'screen', target: 'whiteboard', source: 'shortcut', message: undefined },
+    { text: null, kind: 'screen', target: 'markdown_view', source: 'suggestion', message: undefined },
   ]);
+  // 候補から開いた画面も、よく使うものの回数に含める（同じ回数なら最近開いた順）。
   assert.deepEqual(await (await get('/api/history/frequent')).json(), { screens: [
-    { screen: 'whiteboard', count: 1 }, { screen: 'task_board', count: 1 }, { screen: 'markdown_view', count: 0 },
+    { screen: 'markdown_view', count: 1 }, { screen: 'whiteboard', count: 1 }, { screen: 'task_board', count: 1 },
   ] });
 });
 
@@ -142,6 +178,9 @@ test('記録は、許可した画面・案内と、空でなく長すぎない�
     { source: 'shortcut', target: 'schedule_compare' },
     { source: 'shortcut', target: 'task_board', extra: true },
     { source: 'shortcut', text: 'タスク', kind: 'screen', target: 'task_board' },
+    { source: 'suggestion', target: 'schedule_compare' },
+    { source: 'suggestion', target: 'clarify' },
+    { source: 'suggestion', text: 'ボード', kind: 'screen', target: 'whiteboard' },
     { source: 'intent', text: '   ', kind: 'screen', target: 'task_board' },
     { source: 'intent', text: 'あ'.repeat(2001), kind: 'screen', target: 'task_board' },
     { source: 'intent', text: 'タスク', kind: 'notice', target: 'task_board' },

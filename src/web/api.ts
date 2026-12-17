@@ -34,10 +34,13 @@ export function parseDecision(value: unknown): Decision {
   throw new ApiError('invalid');
 }
 
+/** 画面を開いたきっかけ。自然言語の入力、よく使うもの、判定できなかったときの候補。 */
+export type ScreenSource = 'intent' | 'shortcut' | 'suggestion';
+const SCREEN_SOURCES: readonly ScreenSource[] = ['intent', 'shortcut', 'suggestion'];
 export type HistoryResult =
-  | { kind: 'screen'; screen: Screen; source: 'intent' | 'shortcut' }
+  | { kind: 'screen'; screen: Screen; source: ScreenSource }
   | { kind: 'notice'; intent: Notice; message: string };
-/** 以前のやり取りの1組。よく使うものから開いた画面は、入力した文を持たない。 */
+/** 以前のやり取りの1組。よく使うもの・候補から開いた画面は、入力した文を持たない。 */
 export interface HistoryItem {
   text: string | null;
   result: HistoryResult;
@@ -55,11 +58,11 @@ export function parseHistory(value: unknown): { items: HistoryItem[]; epoch: str
     if (!isRecord(entry)) throw new ApiError('invalid');
     const { kind, target, source } = entry;
     const text = typeof entry.text === 'string' ? entry.text : entry.text === null ? null : undefined;
-    if (text === undefined || (source !== 'intent' && source !== 'shortcut') || (source === 'intent') !== (text !== null)) {
+    if (text === undefined || !SCREEN_SOURCES.includes(source as ScreenSource) || (source === 'intent') !== (text !== null)) {
       throw new ApiError('invalid');
     }
     if (kind === 'screen' && SCREENS.includes(target as Screen)) {
-      return { text, result: { kind: 'screen', screen: target as Screen, source } };
+      return { text, result: { kind: 'screen', screen: target as Screen, source: source as ScreenSource } };
     }
     if (kind === 'notice' && source === 'intent' && NOTICES.includes(target as Notice) && typeof entry.message === 'string') {
       return { text, result: { kind: 'notice', intent: target as Notice, message: entry.message } };
