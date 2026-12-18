@@ -301,7 +301,6 @@ export function App() {
         </svg>
       </button>
     </form>
-    <p className="input-hint">キーボードでも、お使いの音声入力でも。</p>
   </>;
 
   const full = legacy ? view.kind === 'screen' : true;

@@ -563,6 +563,8 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         assert.equal(document.querySelector('h1')?.classList.contains('visually-hidden'), true);
         assert.equal(document.body.textContent?.includes('YOUR INTENT'), false);
         assert.equal(document.body.textContent?.includes('したいことから、画面へ'), false);
+        // 入力欄の下に、入力の方法の説明（キーボードでも、音声入力でも）は出さない。
+        assert.equal(document.body.textContent?.includes('音声入力でも'), false);
         assert.equal(document.querySelector('footer'), null);
         // ヘルプは置かない（トップのよく使うものが入口の例を兼ねる）。
         assert.equal([...document.querySelectorAll('button')].some((node) => visibleText(node) === 'ヘルプ'), false);
