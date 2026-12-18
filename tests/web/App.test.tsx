@@ -563,6 +563,8 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         assert.equal(document.querySelector('h1')?.classList.contains('visually-hidden'), true);
         assert.equal(document.body.textContent?.includes('YOUR INTENT'), false);
         assert.equal(document.body.textContent?.includes('したいことから、画面へ'), false);
+        // 入力欄の下に、入力の方法の説明（キーボードでも、音声入力でも）は出さない。
+        assert.equal(document.body.textContent?.includes('音声入力でも'), false);
         assert.equal(document.querySelector('footer'), null);
         // ヘルプは置かない（トップのよく使うものが入口の例を兼ねる）。
         assert.equal([...document.querySelectorAll('button')].some((node) => visibleText(node) === 'ヘルプ'), false);
@@ -640,6 +642,66 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         await click('チャットを開く');
         assert.equal(document.activeElement?.id, 'intent-text');
         assert.equal(entries().length, 12, '畳んで開き直しても、やり取りは残す');
+      }, history);
+    });
+
+    await suite.test('判定できなかったとき（曖昧・対象外の機能）は、案内の下に画面の候補をよく使うものの順で出し、押すと開いて候補からと記録する', async () => {
+      const replies = [
+        { kind: 'notice', intent: 'unsupported_feature', message: 'この機能には対応していません。' },
+        { kind: 'notice', intent: 'unsupported_operation', message: 'この操作には対応していません。' },
+        { kind: 'notice', intent: 'clarify', message: '目的を特定できませんでした。' },
+      ];
+      let calls = 0;
+      const fetchImpl: typeof fetch = async (input) => {
+        const url = new URL(String(input), 'http://localhost');
+        if (url.pathname === '/api/tasks/local') return response({ tasks: [] });
+        if (url.pathname !== '/api/intent') throw new Error('想定外のAPI: ' + url.pathname);
+        return response(replies[calls++]);
+      };
+      const history: HistoryFixture = {
+        entries: [{ id: 1, createdAt: '2026-12-16T00:00:00.000Z', text: null, kind: 'screen', target: 'markdown_view', source: 'suggestion' }],
+        screens: [{ screen: 'whiteboard', count: 2 }, { screen: 'markdown_view', count: 1 }, { screen: 'task_board', count: 0 }],
+        recorded: [],
+      };
+      const entries = () => [...document.querySelectorAll('.chat-entry')].map(visibleText);
+      const groups = () => [...document.querySelectorAll('.chat-suggestions')];
+      const candidates = () => [...document.querySelectorAll<HTMLButtonElement>('.chat-suggestions button')];
+      await withApp('/', fetchImpl, async () => {
+        // 以前に候補から開いた画面は、候補から開いたと分かるように読み込む。
+        await waitFor(() => entries().length === 1, '以前のやり取りを読み込みませんでした。');
+        assert.deepEqual(entries(), ['「Markdown表示」を開きました（候補から）。']);
+        await waitFor(() => document.querySelectorAll('.shortcut').length === 3, 'よく使うものを表示しませんでした。');
+        await change('したいこと', 'ボード');
+        await click('画面を開く');
+        await waitFor(() => heading('この機能はまだ利用できません'), '対象外の機能の案内を表示しませんでした。');
+        assert.equal(groups().length, 1);
+        // 候補はまとまり（fieldset）にし、説明の文（legend）をまとまりの名前にする。
+        assert.equal(groups()[0]?.tagName, 'FIELDSET');
+        assert.equal(groups()[0]?.querySelector('legend')?.textContent, '次の画面から選ぶこともできます。');
+        assert.deepEqual(candidates().map(visibleText), ['ホワイトボード', 'Markdown表示', 'タスク']);
+        // 対象外の操作は、画面を開いても行えないため候補を出さない。前の案内の候補も消す（最後のやり取りにだけ出す）。
+        await change('したいこと', 'PRをマージして');
+        await click('画面を開く');
+        await waitFor(() => heading('この操作には対応していません'), '対象外の操作の案内を表示しませんでした。');
+        assert.equal(groups().length, 0);
+        await change('したいこと', 'board');
+        await click('画面を開く');
+        await waitFor(() => heading('もう少し詳しく教えてください'), '曖昧な入力の案内を表示しませんでした。');
+        assert.equal(groups().length, 1);
+        const task = candidates().find((node) => visibleText(node) === 'タスク');
+        assert.ok(task);
+        await react.act(async () => task.click());
+        await waitFor(() => heading('自分のタスク'), '候補からタスク画面を開きませんでした。');
+        // 候補から開くときは判定を通さず、開いたことを候補からとして記録する。開いた後は候補を消す。
+        assert.equal(calls, 3);
+        assert.equal(entries().at(-1), '「タスク」を開きました（候補から）。');
+        assert.equal(groups().length, 0);
+        assert.deepEqual(history.recorded, [
+          { source: 'intent', text: 'ボード', kind: 'notice', target: 'unsupported_feature' },
+          { source: 'intent', text: 'PRをマージして', kind: 'notice', target: 'unsupported_operation' },
+          { source: 'intent', text: 'board', kind: 'notice', target: 'clarify' },
+          { source: 'suggestion', target: 'task_board' },
+        ].map((body) => ({ ...body, epoch: HISTORY_EPOCH })));
       }, history);
     });
 

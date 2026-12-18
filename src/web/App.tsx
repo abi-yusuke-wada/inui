@@ -2,7 +2,7 @@ import { Component, lazy, Suspense, useCallback, useEffect, useRef, useState } f
 import type { ReactNode } from 'react';
 import { Feedback, Loading, useLatestRequest } from '@inui/feature-kit/react';
 import { errorMessage, fetchJson, parseDecision, parseFrequent, parseHistory, SCREENS } from './api.ts';
-import type { HistoryItem, Notice, Screen, ScreenUsage } from './api.ts';
+import type { HistoryItem, Notice, Screen, ScreenSource, ScreenUsage } from './api.ts';
 import { FeedbackPanel } from './FeedbackPanel.tsx';
 
 // 業務画面は機能パッケージから必要になったときだけ読み込み、入口の画面へ依存を持ち込まない。
@@ -15,6 +15,11 @@ const SCREEN_LABELS: Record<Screen, string> = {
   task_board: 'タスク',
   whiteboard: 'ホワイトボード',
 };
+const SOURCE_NOTES: Record<ScreenSource, string> = {
+  intent: '',
+  shortcut: '（よく使うものから）',
+  suggestion: '（候補から）',
+};
 const NOTICE_TITLES: Record<Notice, string> = {
   unsupported_feature: 'この機能はまだ利用できません',
   unsupported_operation: 'この操作には対応していません',
@@ -25,6 +30,9 @@ const NOTICE_MESSAGES: Record<Notice, string> = {
   unsupported_operation: 'PRのマージ、Issue・PRの作成やクローズ、予定の登録・削除は、この画面では行えません。',
   clarify: '文書・タスク・ホワイトボードのどれを扱いたいか、用件を添えて入力してください。',
 };
+// 判定できなかったとき（曖昧・対象外の機能）は、案内の下に開ける画面を候補として並べる（ADR-0015）。
+// 1語の入力や英語・つづり違いはこの2つに分類されやすい。対象外の操作は、画面を開いても行えないため並べない。
+const SUGGESTED_NOTICES: readonly Notice[] = ['clarify', 'unsupported_feature'];
 type MenuItem = readonly [Screen | 'unsupported_feature', string];
 const MENU: Record<'documents' | 'work', { label: string; items: readonly MenuItem[] }> = {
   documents: { label: '文書', items: [['markdown_view', 'Markdown表示'], ['whiteboard', 'ホワイトボード'], ['unsupported_feature', '文書検索']] },
@@ -54,7 +62,7 @@ type View =
   | { kind: 'screen'; screen: Screen; instance: number };
 type ChatEntry =
   | { id: number; from: 'user'; text: string }
-  | { id: number; from: 'inui'; kind: 'screen'; screen: Screen; source: 'intent' | 'shortcut' }
+  | { id: number; from: 'inui'; kind: 'screen'; screen: Screen; source: ScreenSource }
   | { id: number; from: 'inui'; kind: 'notice'; intent: Notice; message: string }
   | { id: number; from: 'inui'; kind: 'error'; message: string; retry: string };
 // 共用体の型ごとにidを除く（Omitを共用体へ直接使うと、共通の項目しか残らない）。
@@ -165,7 +173,8 @@ export function App() {
    * やり取りをDBの履歴に、読み込んだときの世代を付けて残す（ADR-0015）。残せなくても画面は使えるため、失敗は案内しない。
    * 開いた後に履歴が空に戻された場合（409）も案内せず、読み込み直すまで記録しない。
    */
-  function record(body: { source: 'intent'; text: string; kind: 'screen' | 'notice'; target: string } | { source: 'shortcut'; target: Screen }) {
+  function record(body: { source: 'intent'; text: string; kind: 'screen' | 'notice'; target: string }
+    | { source: 'shortcut' | 'suggestion'; target: Screen }) {
     const epoch = historyEpoch.current;
     if (epoch === null) return;
     void fetchJson('/api/history', { method: 'POST', body: { ...body, epoch } }).catch(() => { /* 履歴がなくても使える。 */ });
@@ -217,13 +226,13 @@ export function App() {
     }
   }
 
-  /** よく使うものから画面を開く。記録に失敗しても画面は開く。 */
-  function openShortcut(screen: Screen) {
-    if (routing) return;
-    addEntry({ from: 'inui', kind: 'screen', screen, source: 'shortcut' });
+  /** よく使うもの、または判定できなかったときの候補から画面を開く。記録に失敗しても画面は開く。 */
+  function openScreenFrom(source: 'shortcut' | 'suggestion', screen: Screen) {
+    if (routing || !confirmLeave()) return;
+    addEntry({ from: 'inui', kind: 'screen', screen, source });
     showScreen(screen);
     if (isNarrow()) setSidebarOpen(false);
-    record({ source: 'shortcut', target: screen });
+    record({ source, target: screen });
   }
 
   function openSidebar() {
@@ -249,17 +258,27 @@ export function App() {
   }
 
   const lastEntry = entries.at(-1);
+  // 候補は「よく使うもの」と同じ順に並べる（読み込めていない画面は既定の順で後ろに置く）。
+  const suggestions = [...new Set([...(usage ?? []).map((item) => item.screen), ...SCREENS])];
   const conversation = <>
     {entries.length > 0 && <div className="chat-log" ref={log} role="log" aria-label="これまでのやり取り">
       <ol>
         {entries.map((entry) => <li key={entry.id} className={'chat-entry chat-' + entry.from}>
           {entry.from === 'user' && <p><span className="visually-hidden">あなた：</span>{entry.text}</p>}
           {entry.from === 'inui' && entry.kind === 'screen' && <p>
-            「{SCREEN_LABELS[entry.screen]}」を開きました{entry.source === 'shortcut' ? '（よく使うものから）' : ''}。
+            「{SCREEN_LABELS[entry.screen]}」を開きました{SOURCE_NOTES[entry.source]}。
           </p>}
           {entry.from === 'inui' && entry.kind === 'notice' && <>
             <h3>{NOTICE_TITLES[entry.intent]}</h3>
             <p>{entry.message}</p>
+            {entry === lastEntry && !routing && SUGGESTED_NOTICES.includes(entry.intent)
+              && <fieldset className="chat-suggestions">
+                <legend>次の画面から選ぶこともできます。</legend>
+                <div className="chat-suggestion-list">
+                  {suggestions.map((screen) => <button key={screen} className="button button-subtle" type="button"
+                    onClick={() => openScreenFrom('suggestion', screen)}>{SCREEN_LABELS[screen]}</button>)}
+                </div>
+              </fieldset>}
           </>}
           {entry.from === 'inui' && entry.kind === 'error' && <div className="chat-error">
             <p>{entry.message}</p>
@@ -282,7 +301,6 @@ export function App() {
         </svg>
       </button>
     </form>
-    <p className="input-hint">キーボードでも、お使いの音声入力でも。</p>
   </>;
 
   const full = legacy ? view.kind === 'screen' : true;
@@ -313,7 +331,7 @@ export function App() {
           <h2 id="shortcuts-title">よく使うもの</h2>
           {usage === null ? <Loading message="読み込んでいます…" /> : <ul className="shortcut-list">
             {usage.map(({ screen, count }) => <li key={screen}>
-              <button type="button" className="shortcut" onClick={() => openShortcut(screen)}>
+              <button type="button" className="shortcut" onClick={() => openScreenFrom('shortcut', screen)}>
                 <span className="shortcut-label">{SCREEN_LABELS[screen]}</span>
                 {count !== null && <span className="shortcut-count">{count > 0 ? `直近30日で${count}回` : 'まだ使っていません'}</span>}
               </button>

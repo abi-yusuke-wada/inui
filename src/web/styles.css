@@ -56,7 +56,6 @@ main { min-height: 66vh; }
 .intent-submit { flex-shrink: 0; display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: var(--green); color: #fff; }
 .intent-submit:hover:not(:disabled) { background: var(--green-dark); }
 .intent-submit:disabled { opacity: .35; }
-.input-hint { color: var(--muted); font-size: .76rem; margin: 12px 0 0; }
 .result-region { margin-top: 36px; }
 .result-region:empty { margin: 0; }
 .panel { background: #fff; border: 1px solid var(--border); border-radius: 18px; padding: 32px; box-shadow: 0 6px 24px #17392305; }
@@ -127,7 +126,6 @@ main { min-height: 66vh; }
 .chat-close { background: none; border: 0; font-size: 1.4rem; line-height: 1; padding: 4px 8px; color: #41584b; }
 .chat-sidebar .intent-form { padding: 8px; gap: 8px; border-radius: 12px; box-shadow: none; flex-shrink: 0; margin-top: auto; }
 .chat-sidebar .intent-form textarea { min-height: 48px; }
-.chat-sidebar .input-hint { margin: 0; }
 .shortcuts { padding: 36px 40px 48px; max-width: 960px; }
 .shortcuts h2 { font-size: 1.15rem; margin-bottom: 16px; }
 .shortcut-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 14px; }
@@ -154,6 +152,11 @@ main { min-height: 66vh; }
 .chat-inui .loading-line { margin: 0; }
 .chat-error { color: #8b382b; }
 .chat-error .button { margin-top: 8px; min-height: 36px; padding: 6px 14px; }
+/* 判定できなかったときの候補。吹き出しと同じ色にならないよう、ボタンは白地にする。 */
+.chat-suggestions { border: 0; margin: 8px 0 0; padding: 0; min-width: 0; }
+.chat-suggestions legend { padding: 0; color: var(--muted); font-size: .8rem; }
+.chat-suggestion-list { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+.chat-suggestions .button { min-height: 34px; padding: 5px 12px; background: #fff; }
 /* 狭い画面では、チャットを右側に並べず、右下のボタンから開くパネルにする（App.tsxのNARROWと同じ幅）。 */
 @media (max-width: 960px) {
   .app-shell-chat.sidebar-open .workspace { grid-template-columns: minmax(0, 1fr); }

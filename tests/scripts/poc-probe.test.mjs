@@ -5,7 +5,7 @@ import test from 'node:test';
 import { CASES } from '../../scripts/jev-probe.mjs';
 import { POC_CASES, requests, requestsDigest, replay, probeHttp, diagnose, diagnoseWeb, runCli } from '../../scripts/poc-probe.mjs';
 
-const SAVED_FILE = new URL('../../docs/poc-nli-responses-2026-11-30.jsonl', import.meta.url);
+const SAVED_FILE = new URL('../../docs/poc-nli-responses-2026-12-17.jsonl', import.meta.url);
 const savedText = await readFile(SAVED_FILE, 'utf8');
 const savedRecords = savedText.trim().split('\n').map((line) => JSON.parse(line));
 const ORIGIN = 'http://127.0.0.1:8766';
