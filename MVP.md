@@ -2,7 +2,7 @@
 
 [Issue #1](https://github.com/abi-yusuke-wada/inui/issues/1) で合意し、[Issue #11](https://github.com/abi-yusuke-wada/inui/issues/11) で研究の問い・方針・題材を見直した内容をまとめる。実装はIssue #4、検証結果の整理・部内共有はIssue #5で扱う。
 
-> **題材の入れ替え（2026-11-16、2026-11-19に合意）**: [Issue #10](https://github.com/abi-yusuke-wada/inui/issues/10) で、題材を申請・ワークフローから、利用者（システムエンジニア）が普段使う「Markdownの表示」「タスク（GitHubのIssue・PRと自分のタスク）」「ホワイトボード」へ入れ替えた（タスク画面のGitHubの連携は、2026-11-29に[Issue #52](https://github.com/abi-yusuke-wada/inui/issues/52)で削除した）。休暇申請・交通費精算・申請状況の確認は画面・API・Intentごと削除した。PR #25で実装した複数人の予定比較も、利用者は社内の予定をグループウェアで管理しており、連携して参照するのは現実的でないため、2026-11-18に画面・API・Intentごと削除した。同日、タスク画面のBacklogの課題の読み取りも、利用者の判断で外した。本書の題材・対象範囲・入力例・完了条件は、[PR #26](https://github.com/abi-yusuke-wada/inui/pull/26)のマージ（2026-11-19）で合意した。申請を題材にした13入力の分類結果（Issue #16）は履歴として残す。構成の判断は[ADR-0009](docs/adr/0009-feature-packages-and-subject-change.md)に記録する。
+> **題材の入れ替え（2026-11-16、2026-11-19に合意）**: [Issue #10](https://github.com/abi-yusuke-wada/inui/issues/10) で、題材を申請・ワークフローから、利用者（システムエンジニア）が普段使う「Markdownの表示」「タスク（GitHubのIssue・PRと自分のタスク）」「ホワイトボード」へ入れ替えた（タスク画面のGitHubの連携は、[Issue #52](https://github.com/abi-yusuke-wada/inui/issues/52)で、2026-11-29に利用者が判断し、2026-11-30に削除した）。休暇申請・交通費精算・申請状況の確認は画面・API・Intentごと削除した。PR #25で実装した複数人の予定比較も、利用者は社内の予定をグループウェアで管理しており、連携して参照するのは現実的でないため、2026-11-18に画面・API・Intentごと削除した。同日、タスク画面のBacklogの課題の読み取りも、利用者の判断で外した。本書の題材・対象範囲・入力例・完了条件は、[PR #26](https://github.com/abi-yusuke-wada/inui/pull/26)のマージ（2026-11-19）で合意した。申請を題材にした13入力の分類結果（Issue #16）は履歴として残す。構成の判断は[ADR-0009](docs/adr/0009-feature-packages-and-subject-change.md)に記録する。
 
 ## 研究の問い
 
@@ -45,7 +45,7 @@ Markdownの表示・タスクの確認・ホワイトボードを題材に、自
 ### タスクの確認の範囲
 
 - 自分のタスクは件名（1〜200文字）と状態（To do・Doing・Done）を持ち、追加・状態の変更・削除ができる。表示は看板（To do・Doing・Doneの列。ドラッグか「←」「→」のボタンで列を移す）だけで、完了はDoneの列へ移して行う（2026-12-16にTodo表示を外した。[Issue #62](https://github.com/abi-yusuke-wada/inui/issues/62)）。ローカルのDB（本体のチェックアウトではlibSQLのサーバー、worktreeでは`.local-poc/app.sqlite`。[ADR-0013](docs/adr/0013-local-libsql-server.md)）に保存し、`make app-reset`で空に戻す。
-- GitHubのIssue・PRの読み取りは、利用者がGitHubで確かめるため、2026-11-29に削除した（Issue #52、ADR-0009）。GitLab・Notion・Backlog等のチケット管理とも連携しない。
+- GitHubのIssue・PRの読み取りは、利用者がGitHubで確かめるため、2026-11-29に利用者が判断し、2026-11-30に削除した（Issue #52、ADR-0009）。GitLab・Notion・Backlog等のチケット管理とも連携しない。
 
 ### ホワイトボードの範囲
 

@@ -98,7 +98,7 @@ make app-dev
 
 ## 外部サービスとの連携
 
-アプリが外部のサービスと通信するのは、画面から送るフィードバックをGitHubのIssueにするとき（下記、トークンを設定した場合だけ）に限る（[ADR-0014](adr/0014-feedback-to-github-issues.md)）。タスク画面のGitHubのIssue・PRの読み取りは2026-11-29に（[Issue #52](https://github.com/abi-yusuke-wada/inui/issues/52)）、Backlogの連携は2026-11-18に削除したため、`INUI_GITHUB_TOKEN`・`INUI_BACKLOG_SPACE`・`INUI_BACKLOG_API_KEY`を設定していても使わない。`make app-dev`・`app-smoke`は、これらの変数をアプリにも推論サーバーにも渡さない。
+アプリのサーバーが外部のサービスと通信するのは、画面から送るフィードバックをGitHubのIssueにするとき（下記、トークンを設定した場合だけ）に限る（[ADR-0014](adr/0014-feedback-to-github-issues.md)）。ブラウザが外部から読み込むのは、ホワイトボードのCSS・フォントをアプリから配信できなかった場合だけ（Excalidrawが既定の配信元を試す）。タスク画面のGitHubのIssue・PRの読み取りは2026-11-30に（[Issue #52](https://github.com/abi-yusuke-wada/inui/issues/52)。利用者の判断は2026-11-29）、Backlogの連携は2026-11-18に削除したため、`INUI_GITHUB_TOKEN`・`INUI_BACKLOG_SPACE`・`INUI_BACKLOG_API_KEY`を設定していても使わない。`make app-dev`・`app-smoke`は、これらの変数をアプリにも推論サーバーにも渡さない。
 
 ### フィードバック（任意）
 
@@ -132,7 +132,7 @@ make app-dev
 
 4. `絵を描きたい`でホワイトボードを開き、名前を入力して「作成」を押す。開いた直後はペンが選ばれているので、ドラッグで線を描ける。図形・文字はツールバーから選ぶ。「保存」を押すと保存され、別のボードを開いてから戻っても描いた内容が残ることを確認する。画像の書き出しは左上のメニューから行う。
 
-自然言語の送信や画面の表示だけでは保存しない。Markdownのファイルはブラウザ内だけで読み、サーバーへ送らない。ホワイトボードのCSS・フォントはアプリが`/excalidraw/`から配信し、外部のCDNから読み込まない。
+自然言語の送信や画面の表示だけでは保存しない。Markdownのファイルはブラウザ内だけで読み、サーバーへ送らない。ホワイトボードのCSS・フォントはアプリが`/excalidraw/`から配信し、外部のCDNから読み込まない（配信に失敗した場合だけ、Excalidrawが既定の配信元を試す）。
 
 ## 失敗・リセット・テスト
 
