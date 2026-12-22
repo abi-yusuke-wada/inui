@@ -31,16 +31,20 @@ export function FeedbackPanel({ open, screen, screenLabel, entry, onClose }: {
   const statusRequest = useLatestRequest();
   const sendRequest = useLatestRequest();
 
+  // 開いたときだけ件名欄へフォーカスを移す。設定の確認が終わったときには移さない（内容欄で入力中のことがあるため）。
+  useEffect(() => {
+    if (open) titleField.current?.focus();
+  }, [open]);
+
+  // 開くたびに送信先の設定を確かめ直す。トークンを設定してアプリを起動し直した後も、同じタブで書きかけを送れるようにする
+  // （確かめ終わるまでは前の結果のままにし、未設定のあいだは送らない）。確かめられなければ送信の結果で案内する。
   useEffect(() => {
     if (!open) return;
-    titleField.current?.focus();
-    // 送信先の設定は起動中に変わらないため、確かめられた後は聞き直さない。確かめられなければ送信の結果で案内する。
-    if (configured !== undefined) return;
     const request = statusRequest.begin();
     fetchJson('/api/feedback', { signal: request.signal })
       .then((value) => { if (request.isCurrent()) setConfigured(parseFeedbackStatus(value)); })
       .catch(() => {});
-  }, [open, configured, statusRequest]);
+  }, [open, statusRequest]);
 
   async function send() {
     const trimmedTitle = title.trim();

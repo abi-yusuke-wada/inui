@@ -798,8 +798,9 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
       });
     });
 
-    await suite.test('送信先が未設定なら書く前に案内し、GitHubの失敗では入力を残し、閉じても書きかけを保って再試行できる', async () => {
+    await suite.test('送信先が未設定なら書く前に案内し、設定した後は開き直すと同じタブで書きかけを送れ、GitHubの失敗では入力を残して再試行できる', async () => {
       let configured = false;
+      let statusChecks = 0;
       let posts = 0;
       const fetchImpl: typeof fetch = async (input, options) => {
         const url = new URL(String(input), 'http://localhost');
@@ -809,7 +810,10 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
             status: 502, headers: { 'Content-Type': 'application/json', 'X-Error-Code': 'upstream_auth' },
           });
         }
-        if (url.pathname === '/api/feedback') return response({ configured });
+        if (url.pathname === '/api/feedback') {
+          statusChecks++;
+          return response({ configured });
+        }
         throw new Error('想定外のAPI: ' + url.pathname);
       };
       await withApp('/', fetchImpl, async () => {
@@ -819,12 +823,14 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         await change('件名', 'ボードの保存');
         await change('内容', '保存ボタンが見つけにくい。');
         assert.equal(button('Issueを作る').disabled, true);
-      });
-      configured = true;
-      await withApp('/', fetchImpl, async () => {
+        await click('閉じる');
+        // トークンを設定してアプリを起動し直した後、同じタブ（再マウントなし）でパネルを開き直す。
+        configured = true;
         await click('フィードバック');
-        await change('件名', 'ボードの保存');
-        await change('内容', '保存ボタンが見つけにくい。');
+        await waitFor(() => statusChecks === 2, '開き直したときに送信先の設定を確かめ直しませんでした。');
+        await waitFor(() => !document.body.textContent?.includes('送信先が設定されていません。'), '設定した後も未設定の案内が残りました。');
+        assert.equal(field('件名').value, 'ボードの保存');
+        assert.equal(field('内容').value, '保存ボタンが見つけにくい。');
         await click('Issueを作る');
         await waitFor(() => document.body.textContent?.includes('GitHubで認証できませんでした。') === true, '失敗を案内しませんでした。');
         assert.equal(field('件名').value, 'ボードの保存');
@@ -835,6 +841,32 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
         assert.equal(field('件名').value, 'ボードの保存');
         await click('Issueを作る');
         await waitFor(() => posts === 2, 'もう一度送れませんでした。');
+      });
+    });
+
+    await suite.test('送信先の設定を確かめる間に内容欄へ移ったフォーカスは、確かめ終わっても件名欄へ戻さない', async () => {
+      let resolveStatus: (() => void) | undefined;
+      const fetchImpl: typeof fetch = async (input) => {
+        const url = new URL(String(input), 'http://localhost');
+        if (url.pathname === '/api/feedback') {
+          await new Promise<void>((resolve) => { resolveStatus = resolve; });
+          return response({ configured: false });
+        }
+        throw new Error('想定外のAPI: ' + url.pathname);
+      };
+      await withApp('/', fetchImpl, async () => {
+        await click('フィードバック');
+        assert.equal(document.activeElement, field('件名'));
+        await waitFor(() => resolveStatus !== undefined, '送信先の設定を確かめませんでした。');
+        const body = field('内容');
+        await react.act(async () => body.focus());
+        await change('内容', '入力中');
+        await react.act(async () => resolveStatus?.());
+        // 確かめ終わったこと（未設定の案内）を待ってから、フォーカスの位置を見る。
+        await waitFor(() => document.body.textContent?.includes('送信先が設定されていません。') === true, '確かめた結果を表示しませんでした。');
+        // 要素どうしをassert.equalで比べると、失敗したときにJSDOMの要素を文字列にしようとして止まるため、真偽値で比べる。
+        assert.ok(document.activeElement === body, '確かめ終わったときに、フォーカスが内容欄から移りました。');
+        assert.equal(field('内容').value, '入力中');
       });
     });
 

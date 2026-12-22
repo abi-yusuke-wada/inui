@@ -123,8 +123,10 @@ export function feedbackErrorMessage(error: unknown): string {
     if (error.code === 'upstream_auth') {
       return 'GitHubで認証できませんでした。トークンの権限（このリポジトリのIssueの書き込み）と有効期限を確認してください。';
     }
-    // 時間切れや応答を確かめられなかった場合は、Issueが作られていることがあるため、二重に作らないよう確認を促す。
-    if (error.kind === 'timeout' || error.kind === 'invalid' || error.status === 504 || error.code === 'upstream_invalid') {
+    // 時間切れ・接続が切れた場合や応答を確かめられなかった場合は、Issueが作られていることがあるため、二重に作らないよう確認を促す
+    // （ブラウザとアプリの接続が切れた場合も、アプリがIssueを作った後のことがある）。
+    if (error.kind === 'timeout' || error.kind === 'network' || error.kind === 'invalid' || error.status === 504
+      || error.code === 'upstream_invalid' || error.code === 'upstream_unconfirmed') {
       return 'Issueを作れたか確認できませんでした。GitHubでIssueが作られていないか確かめてから、もう一度お試しください。';
     }
     if (error.status === 400) return '件名と内容を確認して、もう一度お試しください。';

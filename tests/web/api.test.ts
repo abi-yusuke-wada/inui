@@ -156,8 +156,10 @@ test('フィードバックで作ったIssueは、このリポジトリのIssue�
 test('フィードバックの失敗は、未設定・認証・結果不明（二重に作らないよう確認を促す）・入力を区別して案内する', () => {
   assert.match(feedbackErrorMessage(new ApiError('http', 503, 'feedback_unconfigured')), /INUI_FEEDBACK_TOKEN/);
   assert.match(feedbackErrorMessage(new ApiError('http', 502, 'upstream_auth')), /権限/);
+  // ブラウザとアプリ、アプリとGitHubの接続が切れた場合も、Issueが作られた後のことがある。
   for (const unknownResult of [new ApiError('timeout'), new ApiError('http', 504, 'upstream_timeout'),
-    new ApiError('http', 502, 'upstream_invalid'), new ApiError('invalid')]) {
+    new ApiError('http', 502, 'upstream_invalid'), new ApiError('invalid'), new ApiError('network'),
+    new ApiError('http', 502, 'upstream_unconfirmed')]) {
     assert.match(feedbackErrorMessage(unknownResult), /GitHubでIssueが作られていないか確かめて/);
   }
   assert.match(feedbackErrorMessage(new ApiError('http', 400, 'invalid_input')), /件名と内容/);
