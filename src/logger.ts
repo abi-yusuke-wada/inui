@@ -1,6 +1,7 @@
 export type LogLevel = 'debug' | 'info' | 'warn' | 'error';
 export type LogEvent = 'server_started' | 'server_stopped' | 'server_failed'
-  | 'intent_request' | 'http_request' | 'data_reset' | 'data_reset_failed' | 'db_migrated' | 'feedback_disabled';
+  | 'intent_request' | 'http_request' | 'data_reset' | 'data_reset_failed' | 'data_reset_refused' | 'data_reset_cleanup_failed'
+  | 'db_migrated' | 'feedback_disabled';
 
 export interface LogFields {
   request_id?: string;
@@ -28,6 +29,8 @@ const MESSAGES: Record<LogEvent, string> = {
   http_request: 'HTTPリクエストを処理しました。',
   data_reset: '検証用タスクデータを初期状態へ戻しました。',
   data_reset_failed: '検証用タスクデータを初期化できませんでした。',
+  data_reset_refused: 'このDBは、より新しい版のinuiで更新されているため、空に戻しませんでした。そのDBを更新した版（新しいチェックアウト）で実行してください。',
+  data_reset_cleanup_failed: '空に戻す処理は確定しました。接続を閉じる処理に失敗しましたが、もう一度実行する必要はありません。',
   db_migrated: 'DBマイグレーションを適用しました。',
   feedback_disabled: 'フィードバックのトークンの形式が正しくないため、Issueを作りません。',
 };
@@ -49,7 +52,7 @@ const ERROR_CODES = new Set([
   'unavailable', 'invalid_response', 'timeout', 'not_found', 'internal_error',
   'startup_failed', 'db_setup_failed', 'listen_failed', 'shutdown_failed', 'reset_failed',
   'task_not_found', 'board_not_found', 'history_reset', 'invalid_config', 'upstream_auth', 'upstream_unavailable', 'upstream_invalid', 'upstream_timeout',
-  'upstream_unconfirmed', 'feedback_unconfigured',
+  'upstream_unconfirmed', 'feedback_unconfigured', 'newer_database', 'cleanup_failed',
 ]);
 const FIELD_CHECKS: Record<keyof LogFields, (value: unknown) => boolean> = {
   request_id: (value) => typeof value === 'string'

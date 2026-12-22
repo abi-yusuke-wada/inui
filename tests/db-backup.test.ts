@@ -8,9 +8,11 @@ import type { TestContext } from 'node:test';
 import { TaskStore } from '@inui/feature-tasks/store';
 import { BoardStore } from '@inui/feature-whiteboard/store';
 import { restoreBackup, writeBackup } from '../src/db-backup.ts';
-import { CHANGED_WHILE_READING, clearData, configuredDatabase, copyData, openAppDatabase } from '../src/db.ts';
+import { CHANGED_WHILE_READING, clearData, configuredDatabase, copyData, NEWER_DATABASE, openAppDatabase, unknownMigrations } from '../src/db.ts';
 import type { Database } from '@inui/feature-kit/db';
 import { HistoryStore } from '../src/history.ts';
+import { createLogger } from '../src/logger.ts';
+import { resetData } from '../src/reset.ts';
 
 function temporaryDirectory(t: TestContext) {
   const directory = mkdtempSync(join(tmpdir(), 'inui-backup-'));
@@ -244,4 +246,117 @@ test('同じ名前でも列の形が違う業務の表を含むファイルか�
   db.close();
   await assert.rejects(restoreBackup(other, { path: target }), /表の形が/);
   assert.deepEqual(await snapshot(target), before);
+});
+
+/** より新しい版で更新されたDBにする（この版が知らないマイグレーションの記録を足す）。 */
+async function markNewer(path: string) {
+  const { db } = await openAppDatabase(path);
+  try {
+    await db.run("INSERT INTO schema_migrations (id, applied_at) VALUES ('9999-future-feature', '2027-01-01T00:00:00.000Z')");
+  } finally { await db.close(); }
+}
+
+/** ログの行を集める。 */
+function collectLogs() {
+  const lines: { level: string; event: string; error_code?: string }[] = [];
+  const logger = createLogger({ write: (line) => { lines.push(JSON.parse(line)); } });
+  return { logger, events: () => lines.map(({ level, event, error_code }) => (error_code ? { level, event, error_code } : { level, event })) };
+}
+
+test('より新しい版で更新されたDBや、より新しい版で書き出したファイルは、空に戻す・書き出す・戻す処理で扱わず、アプリの起動では開く', async (t) => {
+  const directory = temporaryDirectory(t);
+  const newer = join(directory, 'newer.sqlite');
+  await filledDatabase(newer);
+  await markNewer(newer);
+  const before = await snapshot(newer);
+  const { db } = await openAppDatabase(newer);
+  assert.deepEqual(await unknownMigrations(db), ['9999-future-feature']);
+  await db.close();
+  // 空に戻す処理は、この版が知らない表を残してしまうため断り、理由をログに出す。
+  const logs = collectLogs();
+  assert.equal(await resetData({ path: newer }, logs.logger), false);
+  assert.deepEqual(logs.events(), [{ level: 'error', event: 'data_reset_refused', error_code: 'newer_database' }]);
+  // 書き出す処理は、この版が知らない表を写せないため断り、書きかけのファイルも残さない。
+  const backups = join(directory, 'backups');
+  mkdirSync(backups);
+  await assert.rejects(writeBackup({ path: newer }, backups), { message: NEWER_DATABASE });
+  assert.deepEqual(readdirSync(backups), []);
+  // より新しい版で更新された接続先へは、戻さない。
+  const plain = join(directory, 'plain.sqlite');
+  await filledDatabase(plain);
+  const { path: backup } = await writeBackup({ path: plain }, backups, new Date('2026-11-30T00:00:00Z'));
+  await assert.rejects(restoreBackup(backup, { path: newer }), { message: NEWER_DATABASE });
+  assert.deepEqual(await snapshot(newer), before);
+  // より新しい版で書き出したファイルからは、戻さない（この版が知らない表の内容を落としてしまうため）。
+  await markNewer(backup);
+  const target = join(directory, 'target.sqlite');
+  await filledDatabase(target);
+  const kept = await snapshot(target);
+  await assert.rejects(restoreBackup(backup, { path: target }), /より新しい版のinuiで書き出されています/);
+  assert.deepEqual(await snapshot(target), kept);
+  // アプリの起動（運用コマンドでない接続）では断らない。
+  const { db: app, applied } = await openAppDatabase(newer);
+  await app.close();
+  assert.deepEqual(applied, []);
+});
+
+test('空に戻す処理は確定した後に接続を閉じられなくても、空に戻したと返して警告し、確定する前の失敗は失敗と返す', async (t) => {
+  const directory = temporaryDirectory(t);
+  const path = join(directory, 'app.sqlite');
+  await filledDatabase(path);
+  const failingClose: typeof openAppDatabase = async (target, options) => {
+    const opened = await openAppDatabase(target, options);
+    return { ...opened, db: { ...opened.db, close: async () => { await opened.db.close(); throw new Error('閉じられない'); } } };
+  };
+  const logs = collectLogs();
+  assert.equal(await resetData({ path }, logs.logger, failingClose), true);
+  assert.deepEqual(logs.events(), [
+    { level: 'info', event: 'data_reset' },
+    { level: 'warn', event: 'data_reset_cleanup_failed', error_code: 'cleanup_failed' },
+  ]);
+  assert.deepEqual(await snapshot(path), { tasks: [], boards: [], history: [] });
+  // 空にする前に失敗したときは、失敗と返す。
+  const failingClear: typeof openAppDatabase = async (target, options) => {
+    const opened = await openAppDatabase(target, options);
+    return { ...opened, db: { ...opened.db, batch: async () => { throw new Error('空にできない'); } } };
+  };
+  await filledDatabase(path);
+  const failed = collectLogs();
+  assert.equal(await resetData({ path }, failed.logger, failingClear), false);
+  assert.deepEqual(failed.events(), [{ level: 'error', event: 'data_reset_failed', error_code: 'reset_failed' }]);
+  assert.equal((await snapshot(path)).tasks.length, 2);
+});
+
+test('書き出し・置き換えが済んだ後に一時ファイルを消せなくても、済んだと返して残った場所を案内し、済む前の失敗では元の失敗を返す', async (t) => {
+  const directory = temporaryDirectory(t);
+  const source = join(directory, 'app.sqlite');
+  await filledDatabase(source);
+  const backups = join(directory, 'backups');
+  mkdirSync(backups);
+  const warnings: string[] = [];
+  const left: string[] = [];
+  const cannotRemove = { warn: (message: string) => { warnings.push(message); }, remove: async (path: string) => { left.push(path); throw new Error('消せない'); } };
+  // 公開した後は、バックアップの場所を返し、残った一時ファイルの場所を案内する。
+  const { path, counts } = await writeBackup({ path: source }, backups, new Date('2026-11-30T00:00:00Z'), cannotRemove);
+  assert.deepEqual(counts, { local_tasks: 2, whiteboards: 1, chat_history: 2 });
+  assert.deepEqual(await snapshot(path), await snapshot(source));
+  assert.equal(left.length, 1);
+  assert.deepEqual(warnings, [`一時ファイルを消せませんでした。入力した文を含むことがあるため、手で消してください: ${left[0]}`]);
+  // 置き換えを確定した後は、件数を返し、残った一時ディレクトリの場所を案内する。
+  const target = join(directory, 'target.sqlite');
+  await (await openAppDatabase(target)).db.close();
+  warnings.length = 0;
+  left.length = 0;
+  assert.deepEqual(await restoreBackup(path, { path: target }, cannotRemove), { local_tasks: 2, whiteboards: 1, chat_history: 2 });
+  assert.equal(left.length, 1);
+  assert.deepEqual(warnings, [`置き換えは済みました。一時ディレクトリ（バックアップの複製。入力した文を含む）を消せなかったため、手で消してください: ${left[0]}`]);
+  rmSync(left[0] as string, { recursive: true, force: true });
+  // 確定する前に失敗したときは、元の失敗を返し、残った一時ディレクトリの場所も案内する。
+  warnings.length = 0;
+  left.length = 0;
+  const notDatabase = join(directory, 'note.txt');
+  writeFileSync(notDatabase, 'DBではないファイル');
+  await assert.rejects(restoreBackup(notDatabase, { path: target }, cannotRemove), (error: Error) => error.message !== '消せない');
+  assert.deepEqual(warnings, [`一時ディレクトリ（バックアップの複製。入力した文を含む）を消せなかったため、手で消してください: ${left[0]}`]);
+  rmSync(left[0] as string, { recursive: true, force: true });
 });

@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
-import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, statSync } from 'node:fs';
 import { link, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openLocalDatabase } from '@inui/feature-kit/db';
 import type { Database } from '@inui/feature-kit/db';
-import { configuredDatabase, copyData, DATA_TABLES, openAppDatabase } from './db.ts';
+import { configuredDatabase, copyData, DATA_TABLES, NEWER_DATABASE, openAppDatabase } from './db.ts';
 import type { DatabaseTarget } from './db.ts';
 
 /** バックアップの置き場所（Gitの管理対象外）。 */
@@ -18,6 +18,18 @@ function stamp(date: Date): string {
 }
 
 const SAME_NAME = '同じ名前のバックアップがあります。少し待ってから実行し直してください。';
+const NEWER_BACKUP = '指定したバックアップのファイルは、より新しい版のinuiで書き出されています。その版（新しいチェックアウト）で戻してください。';
+const CLOSE_AFTER_COMMIT = '置き換えは済みました。接続を閉じる処理に失敗しましたが、もう一度実行する必要はありません。';
+
+/** 書き出し・置き換えが済んだ後の後片付け。 */
+export interface CleanupOptions {
+  /** 済んだ後の後片付けに失敗したときの案内を受け取る（失敗としては返さない）。CLIは結果の後に表示する。 */
+  warn?: (message: string) => void;
+  /** 一時ファイル・一時ディレクトリを消す（テストで、消せなかった場合を再現するために差し替える）。 */
+  remove?: (path: string) => Promise<void>;
+}
+
+const removePath = (path: string) => rm(path, { recursive: true, force: true });
 
 /**
  * 接続先の業務データを、新しいSQLiteファイルへ書き出す（表はマイグレーションで作る）。
@@ -25,14 +37,26 @@ const SAME_NAME = '同じ名前のバックアップがあります。少し待�
  * 書き終わるまでは一時的な名前で作り、写し終えて閉じた後に正式な名前へ公開する。途中で失敗したときは、
  * 書きかけのファイル（表だけで行のないもの）をバックアップとして残さない（戻すとデータを消してしまうため）。
  * 公開はリンクで行い、同じ名前のファイルがあれば（同じ秒に始めた別のバックアップを含む）上書きせずに失敗する。
+ * より新しい版で更新されたDBは、この版が知らない表を写せないため扱わない。
  */
-export async function writeBackup(target: DatabaseTarget, directory = BACKUP_DIRECTORY, now = new Date()) {
+export async function writeBackup(target: DatabaseTarget, directory = BACKUP_DIRECTORY, now = new Date(),
+  { warn = () => {}, remove = removePath }: CleanupOptions = {}) {
   const path = resolve(directory, `app-${stamp(now)}.sqlite`);
   if (existsSync(path)) throw new Error(SAME_NAME);
   const temporary = resolve(directory, `.app-${stamp(now)}-${process.pid}-${randomUUID()}.sqlite.tmp`);
+  // 公開した後は正式な名前だけを残し、失敗したときは書きかけのファイルを消す。消せなかったときは失敗とせず
+  // （公開した後なら、バックアップは書き出せている）、入力した文を含むことがある一時ファイルの場所を案内する
+  // （後でDBを空に戻しても消えないため）。
+  const removeTemporary = async () => {
+    try {
+      await remove(temporary);
+    } catch {
+      warn(`一時ファイルを消せませんでした。入力した文を含むことがあるため、手で消してください: ${temporary}`);
+    }
+  };
+  let counts: Awaited<ReturnType<typeof copyData>>;
   try {
-    let counts: Awaited<ReturnType<typeof copyData>>;
-    const { db: source } = await openAppDatabase(target);
+    const { db: source } = await openAppDatabase(target, { refuseNewer: NEWER_DATABASE });
     try {
       const { db: backup } = await openAppDatabase(temporary);
       try {
@@ -45,11 +69,12 @@ export async function writeBackup(target: DatabaseTarget, directory = BACKUP_DIR
       if ((error as NodeJS.ErrnoException).code === 'EEXIST') throw new Error(SAME_NAME);
       throw error;
     }
-    return { path, counts };
-  } finally {
-    // 公開した後は正式な名前だけを残し、失敗したときは書きかけのファイルを消す。
-    await rm(temporary, { force: true });
+  } catch (error) {
+    await removeTemporary();
+    throw error;
   }
+  await removeTemporary();
+  return { path, counts };
 }
 
 const NOT_BACKUP = '指定したバックアップのファイルに、タスクとボードの表がありません。正しいファイルか確認してください。';
@@ -99,24 +124,47 @@ async function checkTableShapes(backup: Database) {
  * 古い形のファイル（看板の列がない以前の版の app.sqlite 等）も今の表の形にそろえてから写すため、
  * 所有者だけが開ける一時ディレクトリへ複製し、業務データの表があることを確かめてから、複製にマイグレーションを適用し、
  * 表の形が今の版と同じことを確かめてから読む。確かめ終わるまで、接続先は開かない。
+ * より新しい版で書き出したファイルや、より新しい版で更新された接続先は、この版が知らない表を扱えないため断る。
+ * 置き換えのトランザクションが確定した後は、後片付け（接続を閉じる・一時ディレクトリを消す）に失敗しても失敗として返さず、
+ * 済んだことを案内する（利用者が未適用と思ってやり直すと、その間に記録した新しい入力文も消してしまうため）。
  */
-export async function restoreBackup(file: string, target: DatabaseTarget) {
+export async function restoreBackup(file: string, target: DatabaseTarget, { warn = () => {}, remove = removePath }: CleanupOptions = {}) {
   if (!existsSync(file) || !statSync(file).isFile()) throw new Error('指定したバックアップのファイルが見つかりません。');
   const directory = mkdtempSync(join(tmpdir(), 'inui-restore-'));
+  // 置き換えのトランザクションが確定したか。
+  let committed = false;
+  // 接続を閉じる。確定した後に閉じられなかったときは、失敗として返さずに案内する（案内は1回だけ）。
+  let closeWarned = false;
+  const close = async (db: Database) => {
+    try {
+      await db.close();
+    } catch (error) {
+      if (!committed) throw error;
+      if (!closeWarned) warn(CLOSE_AFTER_COMMIT);
+      closeWarned = true;
+    }
+  };
   try {
     const copy = join(directory, 'backup.sqlite');
     copyFileSync(file, copy);
     await checkDataTables(copy);
-    const { db: backup } = await openAppDatabase(copy);
+    const { db: backup } = await openAppDatabase(copy, { refuseNewer: NEWER_BACKUP });
     try {
       await checkTableShapes(backup);
-      const { db } = await openAppDatabase(target);
+      const { db } = await openAppDatabase(target, { refuseNewer: NEWER_DATABASE });
       try {
-        return await copyData(backup, db);
-      } finally { await db.close(); }
-    } finally { await backup.close(); }
+        const counts = await copyData(backup, db);
+        committed = true;
+        return counts;
+      } finally { await close(db); }
+    } finally { await close(backup); }
   } finally {
-    rmSync(directory, { recursive: true, force: true });
+    // 一時ディレクトリ（バックアップの複製。入力した文を含む）を消せなかったときは、失敗とせずに場所を案内する。
+    try {
+      await remove(directory);
+    } catch {
+      warn(`${committed ? '置き換えは済みました。' : ''}一時ディレクトリ（バックアップの複製。入力した文を含む）を消せなかったため、手で消してください: ${directory}`);
+    }
   }
 }
 
@@ -128,23 +176,27 @@ function describe(counts: Record<string, number>): string {
 // make db-backup・make db-restore から使う。接続先の値や例外の本文は表示しない。
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
   const [mode, file] = process.argv.slice(2);
+  // 済んだ後の後片付けの失敗は、結果の後に表示する（終了コードは成功のまま）。
+  const warnings: string[] = [];
+  const cleanup: CleanupOptions = { warn: (message) => { warnings.push(message); } };
   try {
     const target = configuredDatabase();
     const where = 'url' in target ? 'DBサーバー' : 'このチェックアウトのDBファイル';
     if (mode === '--backup' && file === undefined) {
-      const { path, counts } = await writeBackup(target);
+      const { path, counts } = await writeBackup(target, undefined, undefined, cleanup);
       console.log(`${where}の内容（${describe(counts)}）を書き出しました: ${path}`);
     } else if (mode === '--restore' && file) {
-      const counts = await restoreBackup(resolve(file), target);
+      const counts = await restoreBackup(resolve(file), target, cleanup);
       console.log(`${where}の内容を、バックアップの内容（${describe(counts)}）に置き換えました。`);
     } else {
       console.error('使い方: make db-backup または make db-restore FILE=<バックアップのファイル>');
       process.exitCode = 1;
     }
   } catch (error) {
-    const known = error instanceof Error && /^(同じ名前の|指定したバックアップ|INUI_DB_URLには|写す元のデータが)/.test(error.message);
+    const known = error instanceof Error && /^(同じ名前の|指定したバックアップ|INUI_DB_URLには|写す元のデータが|このDBは)/.test(error.message);
     console.error(known ? (error as Error).message
       : 'バックアップ・戻す処理を完了できませんでした。DBサーバーが起動しているか、ファイルが正しいかを確認してください。');
     process.exitCode = 1;
   }
+  for (const warning of warnings) console.error(warning);
 }

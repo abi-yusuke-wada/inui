@@ -13,6 +13,16 @@ import { dbUrl, DEFAULT_DB_PATH } from './local-config.ts';
 export const MIGRATIONS: readonly Migration[] = [...taskMigrations, ...boardMigrations, ...historyMigrations];
 
 /**
+ * 外した機能のマイグレーションのid。機能を外すときは、MIGRATIONSから外したidをここに足す（適用の記録はDBに残るため）。
+ * 運用コマンドは、MIGRATIONSにもここにもないidの記録があるDB（より新しい版で更新されたもの）を扱わない（ADR-0010・ADR-0015）。
+ * 今までに外したマイグレーションはない。
+ */
+export const RETIRED_MIGRATIONS: readonly string[] = [];
+
+/** 運用コマンドが、より新しい版で更新されたDBを断るときの案内。 */
+export const NEWER_DATABASE = 'このDBは、より新しい版のinuiで更新されています。そのDBを更新した版（新しいチェックアウト）で実行してください。';
+
+/**
  * 業務データの表。バックアップと戻すときに、この表の行だけを写す。
  * マイグレーションの記録は写さず、写す先で適用する。表を足したときは、ここにも足す。
  * やり取りの履歴（chat_history）も含める。履歴の表がない以前の版のバックアップから戻すと、履歴は空になる。
@@ -33,18 +43,32 @@ export function configuredDatabase(env: Readonly<Record<string, string | undefin
   return keys ? { url, authToken: databaseToken(keys) } : { url };
 }
 
-/** 接続し、未適用のマイグレーションを適用する。適用したidもあわせて返す。文字列はSQLiteファイルのパス。 */
-export async function openAppDatabase(target: string | DatabaseTarget): Promise<{ db: Database; applied: string[] }> {
+/**
+ * 接続し、未適用のマイグレーションを適用する。適用したidもあわせて返す。文字列はSQLiteファイルのパス。
+ * refuseNewerを渡したとき（運用コマンド）は、この版が知らないマイグレーションの記録があれば、適用する前にその案内で断る
+ * （以前の版が、新しい表を扱わずに空に戻す・書き出す・置き換えるのを防ぐ）。アプリの起動では断らない。
+ */
+export async function openAppDatabase(target: string | DatabaseTarget, { refuseNewer }: { refuseNewer?: string } = {})
+  : Promise<{ db: Database; applied: string[] }> {
   const resolved = typeof target === 'string' ? { path: target } : target;
   const db = 'url' in resolved
     ? openRemoteDatabase(resolved.url, resolved.authToken ? { authToken: resolved.authToken } : {})
     : openLocalDatabase(resolved.path);
   try {
+    if (refuseNewer !== undefined && (await unknownMigrations(db)).length > 0) throw new Error(refuseNewer);
     return { db, applied: await migrate(db, MIGRATIONS) };
   } catch (error) {
     await db.close();
     throw error;
   }
+}
+
+/** DBにある、この版が知らない（MIGRATIONSにもRETIRED_MIGRATIONSにもない）マイグレーションの記録のid。 */
+export async function unknownMigrations(db: Database): Promise<string[]> {
+  const tables = await db.query("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'schema_migrations'");
+  if (tables.length === 0) return [];
+  const known = new Set<string>([...MIGRATIONS.map((migration) => migration.id), ...RETIRED_MIGRATIONS]);
+  return (await db.query('SELECT id FROM schema_migrations ORDER BY id')).map((row) => String(row.id)).filter((id) => !known.has(id));
 }
 
 /**
