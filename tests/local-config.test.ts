@@ -4,7 +4,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { appOrigin, appPort, buildId, dbUrl, DEFAULT_APP_PORT } from '../src/local-config.ts';
+import { appOrigin, appPort, buildId, dbPort, dbUrl, DEFAULT_APP_PORT } from '../src/local-config.ts';
 
 test('未指定では8766、指定時は検証したポートでloopback URLを作る', () => {
   assert.equal(DEFAULT_APP_PORT, 8766);
@@ -36,6 +36,25 @@ test('DBサーバーのURLは、loopbackのhttpでポートを明示したもの
     assert.throws(() => dbUrl({ INUI_DB_URL: raw }), (error: unknown) => error instanceof Error
       && error.message === 'INUI_DB_URLには http://127.0.0.1:<ポート> か http://localhost:<ポート> を指定してください。', raw);
   }
+});
+
+test('DBサーバーのURLは、明示した80も受け付け、推論サーバーとアプリのポートは拒否する（DBサーバーの8767は受け付ける）', () => {
+  // URLはhttpの既定のポート（80）を空にするが、元の入力で明示していれば受け付ける。
+  assert.equal(dbUrl({ INUI_DB_URL: 'http://127.0.0.1:80' }), 'http://127.0.0.1:80');
+  assert.equal(dbUrl({ INUI_DB_URL: 'http://localhost:80/' }), 'http://localhost:80');
+  assert.equal(dbPort('http://127.0.0.1:80'), 80);
+  assert.equal(dbPort(dbUrl({ INUI_DB_URL: 'http://localhost:18767/' }) ?? ''), 18767);
+  assert.equal(dbUrl({ INUI_DB_URL: 'http://127.0.0.1:8767', INUI_POC_PORT: '18766' }), 'http://127.0.0.1:8767');
+  const conflict = 'INUI_DB_URLには、推論サーバー（8765）やアプリ（INUI_POC_PORT。既定は8766）と違うポートを指定してください。';
+  for (const env of [
+    { INUI_DB_URL: 'http://127.0.0.1:8765' },
+    { INUI_DB_URL: 'http://localhost:8766' },
+    { INUI_DB_URL: 'http://127.0.0.1:18766', INUI_POC_PORT: '18766' },
+  ]) {
+    assert.throws(() => dbUrl(env), { message: conflict }, JSON.stringify(env));
+  }
+  // アプリのポートの誤りは、ここでは問わない（アプリや起動スクリプトが案内する）。
+  assert.equal(dbUrl({ INUI_DB_URL: 'http://127.0.0.1:18767', INUI_POC_PORT: 'private-port-detail' }), 'http://127.0.0.1:18767');
 });
 
 test('ビルドIDは場所・サーバー・画面の入口とCSS・コアの出力で変わり、同じ場所と内容なら一致する', async (t) => {

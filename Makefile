@@ -111,16 +111,20 @@ app-smoke: app-build ## アプリと実NLI（本体ではDBサーバーも）を
 	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_DIR="$(INUI_DB_DIR)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node scripts/poc-local.mjs --smoke
 
 app-run: app-build ## アプリだけを127.0.0.1:8766で起動する（実NLIと、本体ではDBサーバーも別途起動）
+	@# 本体では、INUI_DB_URLを空にしてファイルのDBへ切り替えない（make app-dev と同じ。scripts/poc-local.mjs の dbOptions）。
+	@test -z "$(INUI_DB_DIR)" || test -n "$(INUI_DB_URL)" || { echo "本体のチェックアウトでは、INUI_DB_URLを空にできません。アプリとapp-reset・db-backup・db-restoreが、同じDBサーバーのデータを使うようにするためです。ファイルのDBで試す場合は、worktreeで実行してください。"; exit 1; }
 	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node dist/server.js
 
 app-reset: ## 自分のタスク・ボード・やり取りの履歴を空に戻す（本体ではDBサーバーの起動中に実行する）
 	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node src/reset.ts
 
-db-serve: ## 普段使いのデータを保存するDBサーバー（sqld）を127.0.0.1:8767で起動する（本体のチェックアウトだけ）
+db-serve: ## 普段使いのデータを保存するDBサーバー（sqld）を起動する（待ち受けはINUI_DB_URLのポート、既定は127.0.0.1:8767。本体のチェックアウトだけ）
 	@test -n "$(INUI_DB_DIR)" || { echo "DBサーバーは本体のチェックアウトで起動してください。"; exit 1; }
 	@mkdir -p -m 700 "$(INUI_DB_DIR)"
-	@node src/db-auth.ts "$(INUI_DB_KEY_DIR)"
-	sqld --no-welcome --http-listen-addr 127.0.0.1:$(INUI_DB_PORT) -d "$(INUI_DB_DIR)" --auth-jwt-key-file "$(INUI_DB_KEY_DIR)/public.pem"
+	@# 待ち受けのポートは、アプリ等が接続するINUI_DB_URLから取る（make app-dev がsqldを起動するときと同じ）。鍵の組がなければ作る。
+	@listen="$$(INUI_DB_URL="$(INUI_DB_URL)" node scripts/db-serve.mjs "$(INUI_DB_KEY_DIR)")" \
+		&& echo "DBサーバー（sqld）を $$listen で起動します。" \
+		&& exec sqld --no-welcome --http-listen-addr "$$listen" -d "$(INUI_DB_DIR)" --auth-jwt-key-file "$(INUI_DB_KEY_DIR)/public.pem"
 
 db-backup: ## 自分のタスク・ボード・やり取りの履歴を .local-poc/backups/ へ書き出す（本体ではDBサーバーの起動中に実行する）
 	@INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node src/db-backup.ts --backup

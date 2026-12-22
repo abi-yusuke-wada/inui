@@ -70,9 +70,9 @@ direnvを使わない場合は `nix develop` で開発環境に入ります。
 | `make app-probe` | 起動中のPoCを20入力でHTTP検証する。タスク・ボードの保存はしない |
 | `make app-diagnose` | アプリとlocal-jevへの接続を個別に確認する。応答本文や秘密情報は表示しない |
 | `make app-reset` | 自分のタスク、ホワイトボード、やり取りの履歴を空に戻す（本体ではDBサーバーの起動中に実行する） |
-| `make db-serve` | 普段使いのデータを保存するDBサーバー（sqld）を起動する。`make app-dev`は自動で起動するため、`make app-run`を使うときに使う |
+| `make db-serve` | 普段使いのデータを保存するDBサーバー（sqld）を起動する（`INUI_DB_URL`のポート、既定は8767で待ち受ける）。`make app-dev`は自動で起動するため、`make app-run`を使うときに使う |
 | `make db-backup` | 自分のタスク、ホワイトボード、やり取りの履歴を`.local-poc/backups/`へ書き出す |
-| `make db-restore` | `FILE=`に指定したバックアップで、自分のタスクとホワイトボードを置き換える |
+| `make db-restore` | `FILE=`に指定したバックアップで、自分のタスク、ホワイトボード、やり取りの履歴を置き換える（履歴の表がない以前の版のバックアップから戻すと、履歴は空になる） |
 | `make jev-check` | JEV接続プローブのオフラインテストを実行する |
 | `make jev-probe` | 旧検証用の自動選択。APIキーありは公式Jev（従量課金）、なしはローカルNLIへ接続する。現PoCの評価は`make app-probe`を使う |
 | `make jev-probe-dry-run` | 将来検証用の公式Jevリクエストを固定13入力で表示する（通信なし） |

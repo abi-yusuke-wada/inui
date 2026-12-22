@@ -146,7 +146,8 @@ test('GitHubの失敗は本文を読まずに固定のコードへ分け、ト�
     ['404', () => new Response(secret, { status: 404 }), 502, 'upstream_auth'],
     ['422', () => new Response(secret, { status: 422 }), 502, 'upstream_unavailable'],
     ['500', () => new Response(secret, { status: 500 }), 502, 'upstream_unavailable'],
-    ['network', () => { throw new Error(secret); }, 502, 'upstream_unavailable'],
+    // 接続の失敗は、GitHubがIssueを作った後に切れたことがあるため、結果が分からないものとして確認を促す。
+    ['network', () => { throw new Error(secret); }, 502, 'upstream_unconfirmed'],
     ['not json', () => new Response(secret, { status: 201 }), 502, 'upstream_invalid'],
     ['other repo', () => Response.json({ number: 1, html_url: 'https://github.com/example/inui/issues/1' }, { status: 201 }), 502, 'upstream_invalid'],
     ['number mismatch', () => Response.json({ number: 2, html_url: 'https://github.com/abi-yusuke-wada/inui/issues/1' }, { status: 201 }), 502, 'upstream_invalid'],

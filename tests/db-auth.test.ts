@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createPublicKey, verify } from 'node:crypto';
-import { mkdtempSync, readFileSync, rmSync, statSync, unlinkSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -28,6 +28,27 @@ test('鍵の組は所有者だけが読める場所に作り、2回目以降は�
   ensureDatabaseKeys(directory);
   assert.deepEqual(readFileSync(join(directory, PRIVATE_KEY_FILE)), before);
   assert.deepEqual(readFileSync(publicPath), publicKey);
+});
+
+test('秘密鍵だけを失って作り直したときや、公開鍵が壊れているときは、公開鍵を今の秘密鍵から作り直す', (t) => {
+  const directory = temporaryDirectory(t);
+  const publicPath = ensureDatabaseKeys(directory);
+  const oldPublicKey = readFileSync(publicPath);
+  unlinkSync(join(directory, PRIVATE_KEY_FILE));
+  ensureDatabaseKeys(directory);
+  // 古い公開鍵のままだと、新しい秘密鍵で作ったトークンをsqldがすべて拒否する。
+  assert.notDeepEqual(readFileSync(publicPath), oldPublicKey);
+  const token = databaseToken(directory);
+  const [header = '', payload = '', signature = ''] = token.split('.');
+  assert.equal(verify(null, Buffer.from(`${header}.${payload}`), createPublicKey(readFileSync(publicPath)),
+    Buffer.from(signature, 'base64url')), true);
+  // 読めない公開鍵も作り直し、秘密鍵は変えない。
+  const privateKey = readFileSync(join(directory, PRIVATE_KEY_FILE));
+  const publicKey = readFileSync(publicPath);
+  writeFileSync(publicPath, 'not a key');
+  ensureDatabaseKeys(directory);
+  assert.deepEqual(readFileSync(publicPath), publicKey);
+  assert.deepEqual(readFileSync(join(directory, PRIVATE_KEY_FILE)), privateKey);
 });
 
 test('トークンは秘密鍵で署名したEdDSAのJWTで、公開鍵で検証でき、鍵の中身を含まない', (t) => {

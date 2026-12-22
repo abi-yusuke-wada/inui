@@ -2,13 +2,18 @@ import { Hono } from 'hono';
 import type { Database, Migration, Row, Statement } from '@inui/feature-kit/db';
 import { checkQuery, invalidInput, isRecord, keysAre, readJson, RequestError } from '@inui/feature-kit/server';
 
-/** 保存しておく件数の上限。超えたら古いものから消す。 */
+/**
+ * 保存しておく件数の上限。超えたら古いものから消す。ただし、よく使う画面を数える期間（FREQUENT_DAYS）の中の行は消さない
+ * （回数が実際より少なくならないようにする。よく使うと、一時的に上限を超えて残る。ADR-0015）。
+ */
 export const MAX_HISTORY = 500;
 /** 画面に返す直近の件数（画面の会話の履歴の上限と同じ）。 */
 export const RECENT_HISTORY = 40;
 /** よく使う画面を数える期間（日）。 */
 export const FREQUENT_DAYS = 30;
 const MAX_TEXT_LENGTH = 2000;
+/** 一度に読み直す回数の上限。読む間に空に戻された・置き換えられた場合だけ読み直す。 */
+const SNAPSHOT_ATTEMPTS = 3;
 
 /**
  * 自然言語UIのやり取りの履歴（ADR-0015）。1行に、入力した文と結果（開いた画面か案内）を1組で保存する。
@@ -88,6 +93,24 @@ export interface ScreenUsage {
   count: number;
 }
 
+/** よく使う画面を数える期間の始まり（日時の文字列は、保存した形と同じISO形式で比べる）。 */
+function frequentSince(now: Date): string {
+  return new Date(now.getTime() - FREQUENT_DAYS * 24 * 60 * 60 * 1000).toISOString();
+}
+
+/**
+ * 直近の履歴と世代を、同じ時点のものとして読む。別々に読むため、読む前後の世代を比べ、その間に空に戻された・置き換えられた
+ * 場合は読み直す（消す前の履歴と新しい世代を組にして返さない）。
+ */
+async function readSnapshot(store: Pick<HistoryStore, 'recent' | 'epoch'>): Promise<{ entries: HistoryEntry[]; epoch: string }> {
+  for (let attempt = 0; attempt < SNAPSHOT_ATTEMPTS; attempt++) {
+    const epoch = await store.epoch();
+    const entries = await store.recent();
+    if (await store.epoch() === epoch) return { entries, epoch };
+  }
+  throw new RequestError(409, 'history_reset', '履歴が読み取りの途中で空に戻されました。画面を読み込み直してください。');
+}
+
 function toEntry(row: Row): HistoryEntry {
   return {
     id: Number(row.id), createdAt: row.created_at as string, text: (row.text as string | null) ?? null,
@@ -113,23 +136,29 @@ export class HistoryStore {
   }
 
   /**
-   * 1組を追加し、上限を超えた古いものを同じトランザクションで消す。世代を渡したときは、今の世代と同じときだけ追加し、
-   * 違えば追加せずにfalseを返す（確かめた後に空にされても、追加の文が世代を確かめるため残らない）。
+   * 1組を追加し、上限を超えた古いもの（よく使う画面を数える期間より前のもの）を同じトランザクションで消す。
+   * 世代を渡したときは、今の世代と同じときだけ追加し、違えば追加せずにfalseを返す（確かめた後に空にされても、追加と整理の文が
+   * 世代を確かめるため、前の世代の記録は残らず、戻した行も整理で消さない）。追加の後にも世代を確かめ直し、その間に空に戻された・
+   * 置き換えられた場合もfalseを返す（batchは追加した行数を返さないため。追加した行は、空に戻す・置き換える処理で消えている）。
    */
   async add(record: HistoryRecord, epoch?: string): Promise<boolean> {
     if (epoch !== undefined && epoch !== await this.epoch()) return false;
-    const values = [this.now().toISOString(), record.source === 'intent' ? record.text : null, record.kind, record.target, record.source];
-    await this.db.batch([
-      epoch === undefined
-        ? { sql: 'INSERT INTO chat_history (created_at, text, kind, target, source) VALUES (?, ?, ?, ?, ?)', args: values }
-        : {
-          sql: `INSERT INTO chat_history (created_at, text, kind, target, source) SELECT ?, ?, ?, ?, ?
-            WHERE EXISTS (SELECT 1 FROM chat_history_epoch WHERE id = 1 AND epoch = ?)`,
-          args: [...values, epoch],
-        },
-      { sql: `DELETE FROM chat_history WHERE id NOT IN (SELECT id FROM chat_history ORDER BY id DESC LIMIT ${MAX_HISTORY})` },
-    ]);
-    return true;
+    const now = this.now();
+    const values = [now.toISOString(), record.source === 'intent' ? record.text : null, record.kind, record.target, record.source];
+    const since = frequentSince(now);
+    const sameEpoch = 'EXISTS (SELECT 1 FROM chat_history_epoch WHERE id = 1 AND epoch = ?)';
+    const trim = `DELETE FROM chat_history WHERE id NOT IN (SELECT id FROM chat_history ORDER BY id DESC LIMIT ${MAX_HISTORY})
+      AND created_at < ?`;
+    await this.db.batch(epoch === undefined
+      ? [
+        { sql: 'INSERT INTO chat_history (created_at, text, kind, target, source) VALUES (?, ?, ?, ?, ?)', args: values },
+        { sql: trim, args: [since] },
+      ]
+      : [
+        { sql: `INSERT INTO chat_history (created_at, text, kind, target, source) SELECT ?, ?, ?, ?, ? WHERE ${sameEpoch}`, args: [...values, epoch] },
+        { sql: `${trim} AND ${sameEpoch}`, args: [since, epoch] },
+      ]);
+    return epoch === undefined || epoch === await this.epoch();
   }
 
   /** 直近のものを、古い順に返す。 */
@@ -144,7 +173,7 @@ export class HistoryStore {
    * 期間内に開いていない画面は渡した順で後ろに置く。入力・よく使うもの・候補のどれから開いた画面も数える。
    */
   async frequent(screens: readonly string[]): Promise<ScreenUsage[]> {
-    const since = new Date(this.now().getTime() - FREQUENT_DAYS * 24 * 60 * 60 * 1000).toISOString();
+    const since = frequentSince(this.now());
     const rows = await this.db.query(`SELECT target, COUNT(*) AS count, MAX(created_at) AS last_used_at FROM chat_history
       WHERE kind = 'screen' AND created_at >= ? GROUP BY target`, [since]);
     const usage = new Map(rows.map((row) => [row.target as string, { count: Number(row.count), lastUsedAt: row.last_used_at as string }]));
@@ -179,12 +208,13 @@ export function createHistoryRoutes({ store, screens, notices }: HistoryRoutesOp
 
   routes.get('/history', async (c) => {
     checkQuery(c, []);
-    const entries = (await store.recent()).flatMap((entry) => {
+    const snapshot = await readSnapshot(store);
+    const entries = snapshot.entries.flatMap((entry) => {
       if (entry.kind === 'screen') return screens.includes(entry.target) ? [entry] : [];
       const message = Object.hasOwn(notices, entry.target) ? notices[entry.target] : undefined;
       return message === undefined ? [] : [{ ...entry, message }];
     });
-    return c.json({ entries, epoch: await store.epoch() });
+    return c.json({ entries, epoch: snapshot.epoch });
   });
 
   routes.get('/history/frequent', async (c) => {
@@ -204,8 +234,9 @@ export function createHistoryRoutes({ store, screens, notices }: HistoryRoutesOp
     } else {
       const text = typeof body.text === 'string' ? body.text.trim() : '';
       const allowed = body.kind === 'screen' ? screens : body.kind === 'notice' ? Object.keys(notices) : [];
+      // NUL文字（U+0000）を含む文は断る（SQLiteのlengthはNULの手前までを数えるため、表の制約に反して500になる）。
       if (body.source !== 'intent' || !keysAre(body, ['source', 'text', 'kind', 'target', 'epoch']) || text.length < 1
-          || text.length > MAX_TEXT_LENGTH || typeof body.target !== 'string' || !allowed.includes(body.target)) invalidInput();
+          || text.length > MAX_TEXT_LENGTH || text.includes('\u0000') || typeof body.target !== 'string' || !allowed.includes(body.target)) invalidInput();
       record = { source: 'intent', text, kind: body.kind as 'screen' | 'notice', target: body.target };
     }
     if (!await store.add(record, body.epoch)) {

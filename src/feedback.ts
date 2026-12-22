@@ -40,6 +40,8 @@ const UPSTREAM_ERRORS = {
   upstream_unavailable: [502, 'GitHubにIssueを作れませんでした。時間をおいて再試行してください。'],
   upstream_timeout: [504, 'GitHubからの応答を確認できませんでした。Issueが作られていないかGitHubで確かめてから再試行してください。'],
   upstream_invalid: [502, 'GitHubの応答を確認できませんでした。Issueが作られていないかGitHubで確かめてください。'],
+  // 要求を送った後に接続が切れた場合は、GitHubがIssueを作った後のこともあるため、時間切れと同じく確認を促す。
+  upstream_unconfirmed: [502, 'GitHubとの接続が切れたため、Issueを作れたか確認できませんでした。Issueが作られていないかGitHubで確かめてから再試行してください。'],
 } as const;
 
 function upstreamError(code: keyof typeof UPSTREAM_ERRORS): RequestError {
@@ -111,7 +113,8 @@ async function createIssue(
         signal: controller.signal,
       });
     } catch {
-      throw upstreamError(timedOut ? 'upstream_timeout' : 'upstream_unavailable');
+      // 接続の失敗は、要求がGitHubに届く前か後かを区別できない。Issueが作られていることがあるため、確認を促す。
+      throw upstreamError(timedOut ? 'upstream_timeout' : 'upstream_unconfirmed');
     }
     if (!response.ok) {
       // 本文は読まずに接続を解放する。fine-grained tokenに対象リポジトリの権限がない場合、GitHubは404を返す。

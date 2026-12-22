@@ -32,6 +32,9 @@ export const RESERVED_NLI_PORT = 8765;
 export const RESERVED_DB_PORT = 8767;
 const PORT_ERROR = 'INUI_POC_PORTは1024〜65535の整数（推論サーバーの8765・DBサーバーの8767を除く）で指定してください。';
 const DB_URL_ERROR = 'INUI_DB_URLには http://127.0.0.1:<ポート> か http://localhost:<ポート> を指定してください。';
+const DB_PORT_CONFLICT = 'INUI_DB_URLには、推論サーバー（8765）やアプリ（INUI_POC_PORT。既定は8766）と違うポートを指定してください。';
+// 元の入力に書かれたポート。URLはhttpの既定のポート（80）を空にするため、明示したかどうかは元の入力で確かめる。
+const EXPLICIT_PORT = /^[^:/?#]+:\/\/[^/?#]*:(\d+)(?:[/?#]|$)/;
 
 function checkedPort(port: number): number {
   if (!Number.isInteger(port) || port < 1024 || port > 65535 || port === RESERVED_NLI_PORT || port === RESERVED_DB_PORT) {
@@ -50,18 +53,35 @@ export function databaseId(target: { url: string } | { path: string }): string {
 
 /**
  * 接続するlibSQLのサーバー（INUI_DB_URL）。未設定か空ならローカルのSQLiteファイルを使う。
- * 今はローカルのサーバーだけを想定し、loopbackのhttpでポートを明示したものだけを受け付ける。値はエラーへ含めない。
+ * 今はローカルのサーバーだけを想定し、loopbackのhttpでポートを明示したものだけを受け付ける（明示した80も受け付ける）。
+ * 推論サーバー（8765）とアプリのポートは、別のプロセスに問い合わせてしまうため拒否する。値はエラーへ含めない。
  */
 export function dbUrl(env: Readonly<Record<string, string | undefined>> = process.env): string | undefined {
   const raw = env.INUI_DB_URL;
   if (raw === undefined || raw === '') return undefined;
   let url: URL;
   try { url = new URL(raw); } catch { throw new Error(DB_URL_ERROR); }
-  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(url.hostname) || url.port === ''
+  const explicit = EXPLICIT_PORT.exec(raw)?.[1];
+  const port = url.port || (explicit === undefined ? '' : String(Number(explicit)));
+  if (url.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(url.hostname) || port === ''
       || url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
     throw new Error(DB_URL_ERROR);
   }
-  return `http://${url.hostname}:${url.port}`;
+  // DBサーバーの8767は、アプリには割り当てないポートのため受け付ける（appPortの除外規則はそのまま使わない）。
+  if (Number(port) === RESERVED_NLI_PORT || Number(port) === configuredAppPort(env)) throw new Error(DB_PORT_CONFLICT);
+  return `http://${url.hostname}:${port}`;
+}
+
+/** dbUrlが返した接続先のポート（make db-serve と make app-dev は、sqldをこのポートで待ち受けさせる）。 */
+export function dbPort(url: string): number {
+  const port = /:(\d+)$/.exec(url)?.[1];
+  if (port === undefined) throw new Error(DB_URL_ERROR);
+  return Number(port);
+}
+
+/** アプリのポート。INUI_POC_PORTの誤りは、ここでは問わない（アプリや起動スクリプトが案内する）。 */
+function configuredAppPort(env: Readonly<Record<string, string | undefined>>): number | undefined {
+  try { return appPort(env); } catch { return undefined; }
 }
 
 /** ローカル検証用のポートだけを変更可能にし、入力値をエラーへ含めない。 */
