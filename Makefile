@@ -104,16 +104,15 @@ app-web-diagnose: ## HTML・JS・CSSの受信完了とビルドとの一致を�
 	@mkdir -p -m 700 .local-poc
 	@node scripts/poc-probe.mjs --web-diagnose > .local-poc/web-check.json
 
-# 本体で INUI_DB_URL を空にした場合（make app-dev INUI_DB_URL=）は、DBサーバーを起動せずにファイルへ切り替えるため、置き場所も渡さない。
-INUI_DB_DIR_FOR_URL = $(if $(INUI_DB_URL),$(INUI_DB_DIR))
-
 app-dev: app-build ## アプリと実NLI（本体ではDBサーバーも）をまとめて起動する
-	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_DIR="$(INUI_DB_DIR_FOR_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node scripts/poc-local.mjs --dev
+	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_DIR="$(INUI_DB_DIR)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node scripts/poc-local.mjs --dev
 
 app-smoke: app-build ## アプリと実NLI（本体ではDBサーバーも）を起動して20入力を検証する
-	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_DIR="$(INUI_DB_DIR_FOR_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node scripts/poc-local.mjs --smoke
+	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_DIR="$(INUI_DB_DIR)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node scripts/poc-local.mjs --smoke
 
 app-run: app-build ## アプリだけを127.0.0.1:8766で起動する（実NLIと、本体ではDBサーバーも別途起動）
+	@# 本体では、INUI_DB_URLを空にしてファイルのDBへ切り替えない（make app-dev と同じ。scripts/poc-local.mjs の dbOptions）。
+	@test -z "$(INUI_DB_DIR)" || test -n "$(INUI_DB_URL)" || { echo "本体のチェックアウトでは、INUI_DB_URLを空にできません。アプリとapp-reset・db-backup・db-restoreが、同じDBサーバーのデータを使うようにするためです。ファイルのDBで試す場合は、worktreeで実行してください。"; exit 1; }
 	INUI_DB_URL="$(INUI_DB_URL)" INUI_DB_KEY_DIR="$(INUI_DB_KEY_DIR)" node dist/server.js
 
 app-reset: ## 自分のタスク・ボード・やり取りの履歴を空に戻す（本体ではDBサーバーの起動中に実行する）

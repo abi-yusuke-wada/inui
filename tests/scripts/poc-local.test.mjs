@@ -501,7 +501,7 @@ test('worktreeでは、DBサーバーの接続先がなければ確かめず、�
   assert.ok(optIn.logs.some((line) => line.includes('DBサーバーが起動していません')));
 });
 
-test('DBサーバーの設定は、接続先と絶対パスの置き場所・鍵の置き場所の組み合わせだけを受け付ける', () => {
+test('DBサーバーの設定は、接続先と絶対パスの置き場所・鍵の置き場所の組み合わせだけを受け付け、本体では接続先を空にできない', () => {
   const none = { url: undefined, dir: undefined, keyDir: undefined };
   assert.deepEqual(dbOptions({}), none);
   assert.deepEqual(dbOptions({ INUI_DB_URL: '', INUI_DB_DIR: '', INUI_DB_KEY_DIR: '' }), none);
@@ -510,8 +510,14 @@ test('DBサーバーの設定は、接続先と絶対パスの置き場所・鍵
   // worktreeでは置き場所を渡さず、鍵の置き場所（本体のもの）だけを渡す。
   assert.deepEqual(dbOptions({ INUI_DB_URL: 'http://127.0.0.1:8767', INUI_DB_KEY_DIR: '/root/inui/.local-poc/sqld-auth' }),
     { url: 'http://127.0.0.1:8767', dir: undefined, keyDir: '/root/inui/.local-poc/sqld-auth' });
+  // 本体（置き場所あり）では、INUI_DB_URLを空にしてファイルへ切り替えない（運用コマンドと別のデータを使ってしまうため）。
   for (const env of [
     { INUI_DB_DIR: '/root/inui/.local-poc/sqld', INUI_DB_KEY_DIR: '/root/inui/.local-poc/sqld-auth' },
+    { INUI_DB_URL: '', INUI_DB_DIR: '/root/inui/.local-poc/sqld', INUI_DB_KEY_DIR: '/root/inui/.local-poc/sqld-auth' },
+  ]) {
+    assert.throws(() => dbOptions(env), /^Error: 本体のチェックアウトでは、INUI_DB_URLを空にできません。/, JSON.stringify(env));
+  }
+  for (const env of [
     { INUI_DB_URL: 'http://127.0.0.1:8767', INUI_DB_DIR: 'relative/sqld', INUI_DB_KEY_DIR: '/root/inui/.local-poc/sqld-auth' },
     { INUI_DB_URL: 'http://127.0.0.1:8767', INUI_DB_DIR: '/root/inui/.local-poc/sqld' },
     { INUI_DB_URL: 'http://127.0.0.1:8767', INUI_DB_KEY_DIR: 'relative/sqld-auth' },

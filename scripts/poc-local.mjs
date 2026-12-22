@@ -29,6 +29,8 @@ const LOCAL_JEV_DIR = localJevDir();
 const SERVICES = ['local-jev', 'app'];
 const LABELS = { db: 'DBサーバー', 'local-jev': '推論サーバー', app: 'アプリ' };
 class LocalError extends Error {}
+const MAIN_NEEDS_DB_URL = '本体のチェックアウトでは、INUI_DB_URLを空にできません。アプリとapp-reset・db-backup・db-restoreが、'
+  + '同じDBサーバーのデータを使うようにするためです。ファイルのDBで試す場合は、worktreeで実行してください。';
 class Stopped extends Error {}
 
 /**
@@ -41,6 +43,9 @@ export function dbOptions(env = process.env) {
   const url = dbUrl(env);
   const dir = env.INUI_DB_DIR || undefined;
   const keyDir = env.INUI_DB_KEY_DIR || undefined;
+  // 本体（置き場所を渡すチェックアウト）では、INUI_DB_URLを空にしてファイルのDBへ切り替えない。アプリだけがファイルを使い、
+  // 運用コマンド（INUI_DB_URLの既定はDBサーバー）が普段使いのデータを空に戻す・置き換えるのを防ぐ（PR #69 のレビューの指摘）。
+  if (dir !== undefined && !url) throw new LocalError(MAIN_NEEDS_DB_URL);
   if ((dir !== undefined && (!url || !isAbsolute(dir) || keyDir === undefined)) || (keyDir !== undefined && !isAbsolute(keyDir))) {
     throw new LocalError('DBサーバーの設定（INUI_DB_URL・INUI_DB_DIR・INUI_DB_KEY_DIR）を確認してください。');
   }
