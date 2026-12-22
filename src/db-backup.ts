@@ -6,7 +6,7 @@ import { join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { openLocalDatabase } from '@inui/feature-kit/db';
 import type { Database } from '@inui/feature-kit/db';
-import { configuredDatabase, copyData, DATA_TABLES, NEWER_DATABASE, openAppDatabase } from './db.ts';
+import { configuredDatabase, copyData, DATA_TABLES, openAppDatabase } from './db.ts';
 import type { DatabaseTarget } from './db.ts';
 
 /** バックアップの置き場所（Gitの管理対象外）。 */
@@ -18,7 +18,6 @@ function stamp(date: Date): string {
 }
 
 const SAME_NAME = '同じ名前のバックアップがあります。少し待ってから実行し直してください。';
-const NEWER_BACKUP = '指定したバックアップのファイルは、より新しい版のinuiで書き出されています。その版（新しいチェックアウト）で戻してください。';
 const CLOSE_AFTER_COMMIT = '置き換えは済みました。接続を閉じる処理に失敗しましたが、もう一度実行する必要はありません。';
 
 /** 書き出し・置き換えが済んだ後の後片付け。 */
@@ -37,7 +36,6 @@ const removePath = (path: string) => rm(path, { recursive: true, force: true });
  * 書き終わるまでは一時的な名前で作り、写し終えて閉じた後に正式な名前へ公開する。途中で失敗したときは、
  * 書きかけのファイル（表だけで行のないもの）をバックアップとして残さない（戻すとデータを消してしまうため）。
  * 公開はリンクで行い、同じ名前のファイルがあれば（同じ秒に始めた別のバックアップを含む）上書きせずに失敗する。
- * より新しい版で更新されたDBは、この版が知らない表を写せないため扱わない。
  */
 export async function writeBackup(target: DatabaseTarget, directory = BACKUP_DIRECTORY, now = new Date(),
   { warn = () => {}, remove = removePath }: CleanupOptions = {}) {
@@ -56,7 +54,7 @@ export async function writeBackup(target: DatabaseTarget, directory = BACKUP_DIR
   };
   let counts: Awaited<ReturnType<typeof copyData>>;
   try {
-    const { db: source } = await openAppDatabase(target, { refuseNewer: NEWER_DATABASE });
+    const { db: source } = await openAppDatabase(target);
     try {
       const { db: backup } = await openAppDatabase(temporary);
       try {
@@ -124,7 +122,6 @@ async function checkTableShapes(backup: Database) {
  * 古い形のファイル（看板の列がない以前の版の app.sqlite 等）も今の表の形にそろえてから写すため、
  * 所有者だけが開ける一時ディレクトリへ複製し、業務データの表があることを確かめてから、複製にマイグレーションを適用し、
  * 表の形が今の版と同じことを確かめてから読む。確かめ終わるまで、接続先は開かない。
- * より新しい版で書き出したファイルや、より新しい版で更新された接続先は、この版が知らない表を扱えないため断る。
  * 置き換えのトランザクションが確定した後は、後片付け（接続を閉じる・一時ディレクトリを消す）に失敗しても失敗として返さず、
  * 済んだことを案内する（利用者が未適用と思ってやり直すと、その間に記録した新しい入力文も消してしまうため）。
  */
@@ -148,10 +145,10 @@ export async function restoreBackup(file: string, target: DatabaseTarget, { warn
     const copy = join(directory, 'backup.sqlite');
     copyFileSync(file, copy);
     await checkDataTables(copy);
-    const { db: backup } = await openAppDatabase(copy, { refuseNewer: NEWER_BACKUP });
+    const { db: backup } = await openAppDatabase(copy);
     try {
       await checkTableShapes(backup);
-      const { db } = await openAppDatabase(target, { refuseNewer: NEWER_DATABASE });
+      const { db } = await openAppDatabase(target);
       try {
         const counts = await copyData(backup, db);
         committed = true;
@@ -193,7 +190,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) 
       process.exitCode = 1;
     }
   } catch (error) {
-    const known = error instanceof Error && /^(同じ名前の|指定したバックアップ|INUI_DB_URLには|写す元のデータが|このDBは)/.test(error.message);
+    const known = error instanceof Error && /^(同じ名前の|指定したバックアップ|INUI_DB_URLには|写す元のデータが)/.test(error.message);
     console.error(known ? (error as Error).message
       : 'バックアップ・戻す処理を完了できませんでした。DBサーバーが起動しているか、ファイルが正しいかを確認してください。');
     process.exitCode = 1;

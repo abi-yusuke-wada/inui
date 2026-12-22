@@ -8,7 +8,7 @@ import type { TestContext } from 'node:test';
 import { TaskStore } from '@inui/feature-tasks/store';
 import { BoardStore } from '@inui/feature-whiteboard/store';
 import { restoreBackup, writeBackup } from '../src/db-backup.ts';
-import { CHANGED_WHILE_READING, clearData, configuredDatabase, copyData, NEWER_DATABASE, openAppDatabase, unknownMigrations } from '../src/db.ts';
+import { CHANGED_WHILE_READING, clearData, configuredDatabase, copyData, openAppDatabase } from '../src/db.ts';
 import type { Database } from '@inui/feature-kit/db';
 import { HistoryStore } from '../src/history.ts';
 import { createLogger } from '../src/logger.ts';
@@ -248,14 +248,6 @@ test('同じ名前でも列の形が違う業務の表を含むファイルか�
   assert.deepEqual(await snapshot(target), before);
 });
 
-/** より新しい版で更新されたDBにする（この版が知らないマイグレーションの記録を足す）。 */
-async function markNewer(path: string) {
-  const { db } = await openAppDatabase(path);
-  try {
-    await db.run("INSERT INTO schema_migrations (id, applied_at) VALUES ('9999-future-feature', '2027-01-01T00:00:00.000Z')");
-  } finally { await db.close(); }
-}
-
 /** ログの行を集める。 */
 function collectLogs() {
   const lines: { level: string; event: string; error_code?: string }[] = [];
@@ -263,49 +255,12 @@ function collectLogs() {
   return { logger, events: () => lines.map(({ level, event, error_code }) => (error_code ? { level, event, error_code } : { level, event })) };
 }
 
-test('より新しい版で更新されたDBや、より新しい版で書き出したファイルは、空に戻す・書き出す・戻す処理で扱わず、アプリの起動では開く', async (t) => {
-  const directory = temporaryDirectory(t);
-  const newer = join(directory, 'newer.sqlite');
-  await filledDatabase(newer);
-  await markNewer(newer);
-  const before = await snapshot(newer);
-  const { db } = await openAppDatabase(newer);
-  assert.deepEqual(await unknownMigrations(db), ['9999-future-feature']);
-  await db.close();
-  // 空に戻す処理は、この版が知らない表を残してしまうため断り、理由をログに出す。
-  const logs = collectLogs();
-  assert.equal(await resetData({ path: newer }, logs.logger), false);
-  assert.deepEqual(logs.events(), [{ level: 'error', event: 'data_reset_refused', error_code: 'newer_database' }]);
-  // 書き出す処理は、この版が知らない表を写せないため断り、書きかけのファイルも残さない。
-  const backups = join(directory, 'backups');
-  mkdirSync(backups);
-  await assert.rejects(writeBackup({ path: newer }, backups), { message: NEWER_DATABASE });
-  assert.deepEqual(readdirSync(backups), []);
-  // より新しい版で更新された接続先へは、戻さない。
-  const plain = join(directory, 'plain.sqlite');
-  await filledDatabase(plain);
-  const { path: backup } = await writeBackup({ path: plain }, backups, new Date('2026-11-30T00:00:00Z'));
-  await assert.rejects(restoreBackup(backup, { path: newer }), { message: NEWER_DATABASE });
-  assert.deepEqual(await snapshot(newer), before);
-  // より新しい版で書き出したファイルからは、戻さない（この版が知らない表の内容を落としてしまうため）。
-  await markNewer(backup);
-  const target = join(directory, 'target.sqlite');
-  await filledDatabase(target);
-  const kept = await snapshot(target);
-  await assert.rejects(restoreBackup(backup, { path: target }), /より新しい版のinuiで書き出されています/);
-  assert.deepEqual(await snapshot(target), kept);
-  // アプリの起動（運用コマンドでない接続）では断らない。
-  const { db: app, applied } = await openAppDatabase(newer);
-  await app.close();
-  assert.deepEqual(applied, []);
-});
-
 test('空に戻す処理は確定した後に接続を閉じられなくても、空に戻したと返して警告し、確定する前の失敗は失敗と返す', async (t) => {
   const directory = temporaryDirectory(t);
   const path = join(directory, 'app.sqlite');
   await filledDatabase(path);
-  const failingClose: typeof openAppDatabase = async (target, options) => {
-    const opened = await openAppDatabase(target, options);
+  const failingClose: typeof openAppDatabase = async (target) => {
+    const opened = await openAppDatabase(target);
     return { ...opened, db: { ...opened.db, close: async () => { await opened.db.close(); throw new Error('閉じられない'); } } };
   };
   const logs = collectLogs();
@@ -316,8 +271,8 @@ test('空に戻す処理は確定した後に接続を閉じられなくても�
   ]);
   assert.deepEqual(await snapshot(path), { tasks: [], boards: [], history: [] });
   // 空にする前に失敗したときは、失敗と返す。
-  const failingClear: typeof openAppDatabase = async (target, options) => {
-    const opened = await openAppDatabase(target, options);
+  const failingClear: typeof openAppDatabase = async (target) => {
+    const opened = await openAppDatabase(target);
     return { ...opened, db: { ...opened.db, batch: async () => { throw new Error('空にできない'); } } };
   };
   await filledDatabase(path);
