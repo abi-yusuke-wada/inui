@@ -1,7 +1,7 @@
 import { createPublicKey, generateKeyPairSync, sign } from 'node:crypto';
+import type { KeyObject } from 'node:crypto';
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 /**
  * DBサーバー（sqld）の認証（ADR-0013）。sqldは認証なしだと、どのOriginからのSQLも受け付ける（Access-Control-Allow-Origin: *）。
@@ -11,7 +11,11 @@ import { pathToFileURL } from 'node:url';
 export const PRIVATE_KEY_FILE = 'private.pem';
 export const PUBLIC_KEY_FILE = 'public.pem';
 
-/** 鍵の組がなければ作る。あればそのまま使う（作り直すと、起動中のsqldが受け付けなくなるため）。公開鍵のパスを返す。 */
+/**
+ * 鍵の組がなければ作る。あればそのまま使う（作り直すと、起動中のsqldが受け付けなくなるため）。公開鍵のパスを返す。
+ * 公開鍵が今の秘密鍵の組でなければ、秘密鍵から作り直す（秘密鍵だけを失って作り直した場合等。古い公開鍵のままsqldを起動すると、
+ * すべてのトークンが拒否され、認証の失敗としか分からないため）。
+ */
 export function ensureDatabaseKeys(directory: string): string {
   const privatePath = join(directory, PRIVATE_KEY_FILE);
   const publicPath = join(directory, PUBLIC_KEY_FILE);
@@ -27,10 +31,20 @@ export function ensureDatabaseKeys(directory: string): string {
     }
   }
   // 公開鍵は秘密鍵から作る。途中で止まって公開鍵だけがない場合も、秘密鍵を作り直さずに補う。
-  if (!existsSync(publicPath)) {
-    writeFileSync(publicPath, createPublicKey(readFileSync(privatePath)).export({ type: 'spki', format: 'pem' }), { mode: 0o600 });
+  const expected = createPublicKey(readFileSync(privatePath));
+  if (!isPublicKeyOf(publicPath, expected)) {
+    writeFileSync(publicPath, expected.export({ type: 'spki', format: 'pem' }), { mode: 0o600 });
   }
   return publicPath;
+}
+
+/** ファイルの公開鍵が、渡した公開鍵と同じか。ない・読めない・形式が違う場合も、同じでないとする。 */
+function isPublicKeyOf(path: string, expected: KeyObject): boolean {
+  try {
+    return createPublicKey(readFileSync(path)).equals(expected);
+  } catch {
+    return false;
+  }
 }
 
 const base64url = (value: string | Buffer) => Buffer.from(value).toString('base64url');
@@ -45,15 +59,4 @@ export function databaseToken(directory: string, now = new Date()): string {
   const payload = base64url(JSON.stringify({ iat: Math.floor(now.getTime() / 1000) }));
   const signature = sign(null, Buffer.from(`${header}.${payload}`), privateKey).toString('base64url');
   return `${header}.${payload}.${signature}`;
-}
-
-// make db-serve から使う。鍵の組がなければ作る。
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
-  const [directory] = process.argv.slice(2);
-  if (!directory) {
-    console.error('使い方: node src/db-auth.ts <鍵の置き場所>');
-    process.exitCode = 1;
-  } else {
-    ensureDatabaseKeys(directory);
-  }
 }

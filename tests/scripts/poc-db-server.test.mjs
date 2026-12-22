@@ -11,8 +11,16 @@ import { databaseToken, ensureDatabaseKeys } from '../../src/db-auth.ts';
 // ビルドしたサーバー（dist/server.js）を実際に起動して確かめる。同梱した依存（libSQLのクライアントが使うws等）の
 // 読み込みで落ちないこと、DBサーバーへ保存した内容が起動し直しても残ることを見る（ADR-0013）。
 const ROOT = fileURLToPath(new URL('../../', import.meta.url));
-const SQLD = spawnSync('sqld', ['--version'], { encoding: 'utf8' }).status === 0;
-const skip = SQLD ? false : process.env.CI ? false : 'sqldがありません（開発環境に入り直してください）';
+// 実行ファイルがない（ENOENT）ときだけ「sqldがない」として飛ばす。権限のエラーや異常終了は、飛ばさずに失敗にする。
+const SQLD_PROBE = spawnSync('sqld', ['--version'], { encoding: 'utf8' });
+const SQLD_MISSING = SQLD_PROBE.error?.code === 'ENOENT';
+const skip = SQLD_MISSING && !process.env.CI ? 'sqldがありません（開発環境に入り直してください）' : false;
+
+/** sqldを実行できることを確かめる（CIでは、ないときも失敗にする）。 */
+function assertSqld() {
+  assert.ok(!SQLD_MISSING, 'sqldがありません。CIでは開発環境（nix develop）にsqldを入れてください。');
+  assert.ok(SQLD_PROBE.error === undefined && SQLD_PROBE.status === 0, 'sqldを実行できません（sqld --version が失敗しました）。');
+}
 
 async function freePort() {
   const server = createServer();
@@ -28,7 +36,8 @@ function start(t, command, args, env) {
   let output = '';
   child.stdout.on('data', (chunk) => { output += chunk; });
   child.stderr.on('data', (chunk) => { output += chunk; });
-  const exited = new Promise((resolve) => child.once('exit', (code) => resolve(code)));
+  // exitの時点では、標準出力・標準エラーを読み終えていないことがあるため、closeを待つ。
+  const exited = new Promise((resolve) => child.once('close', (code) => resolve(code)));
   const stop = async () => {
     if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
     return exited;
@@ -78,7 +87,7 @@ test('ビルドしたサーバーは読み込みで落ちず、DBに接続でき
 });
 
 test('本体のDBサーバーに保存したタスクとボードは、アプリを起動し直しても残る', { skip }, async (t) => {
-  assert.ok(SQLD, 'sqldがありません。CIでは開発環境（nix develop）にsqldを入れてください。');
+  assertSqld();
   const directory = mkdtempSync(join(tmpdir(), 'inui-sqld-app-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   const { url: db, port: dbPort, keyDir } = await startDatabase(t, directory);
@@ -112,7 +121,7 @@ test('本体のDBサーバーに保存したタスクとボードは、アプリ
 });
 
 test('DBサーバーへ切り替える前のファイルのタスク・ボード・やり取りの履歴を、db-restoreの処理で実際のDBサーバーへ写せる', { skip }, async (t) => {
-  assert.ok(SQLD, 'sqldがありません。CIでは開発環境（nix develop）にsqldを入れてください。');
+  assertSqld();
   const { openAppDatabase } = await import('../../src/db.ts');
   const { restoreBackup } = await import('../../src/db-backup.ts');
   const { TaskStore } = await import('../../packages/features/tasks/src/store.ts');

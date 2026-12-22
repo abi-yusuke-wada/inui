@@ -12,8 +12,10 @@ import type { Database, Migration } from '../src/db.ts';
 
 // 実際のlibSQLのサーバー（nixpkgsのsqld）で、ローカルの実装と同じ約束を守るかを確かめる（ADR-0013）。
 // 開発環境に入っていない手元ではsqldがないため飛ばすが、CIでは開発環境に入るため、ないときは失敗にする。
-const SQLD = spawnSync('sqld', ['--version'], { encoding: 'utf8' }).status === 0;
-const skip = SQLD ? false : process.env.CI ? false : 'sqldがありません（開発環境に入り直してください）';
+// 飛ばすのは実行ファイルがない（ENOENT）ときだけで、権限のエラーや異常終了は失敗にする。
+const SQLD_PROBE = spawnSync('sqld', ['--version'], { encoding: 'utf8' });
+const SQLD_MISSING = (SQLD_PROBE.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT';
+const skip = SQLD_MISSING && !process.env.CI ? 'sqldがありません（開発環境に入り直してください）' : false;
 
 /** 空いているポートを1つ選ぶ。 */
 async function freePort(): Promise<number> {
@@ -41,7 +43,8 @@ async function remoteDatabase(t: TestContext): Promise<Database> {
 }
 
 async function remoteServer(t: TestContext): Promise<{ db: Database; url: string }> {
-  assert.ok(SQLD, 'sqldがありません。CIでは開発環境（nix develop）にsqldを入れてください。');
+  assert.ok(!SQLD_MISSING, 'sqldがありません。CIでは開発環境（nix develop）にsqldを入れてください。');
+  assert.ok(SQLD_PROBE.error === undefined && SQLD_PROBE.status === 0, 'sqldを実行できません（sqld --version が失敗しました）。');
   const directory = mkdtempSync(join(tmpdir(), 'inui-sqld-'));
   const { privateKey, publicKey } = generateKeyPairSync('ed25519');
   writeFileSync(join(directory, 'public.pem'), publicKey.export({ type: 'spki', format: 'pem' }));
@@ -157,8 +160,10 @@ test('サーバーでも、64ビットの整数とBLOBを読み、範囲内の�
   await db.run('INSERT INTO counters VALUES (?, ?, ?), (?, ?, ?)', ['large', 9007199254740993n, new Uint8Array([1, 2, 3]), 'small', 42, null]);
   const rows = await db.query('SELECT name, value, data FROM counters ORDER BY name');
   assert.deepEqual(rows.map((row) => [row.name, row.value]), [['large', 9007199254740993n], ['small', 42]]);
-  assert.ok(rows[0]?.data instanceof Uint8Array);
-  assert.deepEqual([...(rows[0]?.data as Uint8Array)], [1, 2, 3]);
+  // 型の指定だけで展開せず、Uint8Arrayであることを確かめてから展開する。
+  const data = rows[0]?.data;
+  assert.ok(data instanceof Uint8Array);
+  assert.deepEqual([...data], [1, 2, 3]);
   assert.equal(rows[1]?.data, null);
   // 列名が __proto__ でも、行のプロトタイプは書き換わらない。
   const [row] = await db.query('SELECT 1 AS __proto__');

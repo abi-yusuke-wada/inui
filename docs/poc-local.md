@@ -22,7 +22,7 @@ worktreeで作業する場合も、pnpmのストア・メタデータキャッ�
 | `pnpm-store/`・`cache/` | 取得済み依存などのキャッシュ（worktreeでは本体の`.local-poc/`のものを使う） |
 | `config/`・`state/` | 利用者の認証設定から分離した依存管理用の作業領域 |
 
-丸ごと削除すると保存済みのタスク・ボード・やり取りの履歴も失われる。これらだけ空に戻す場合は`make app-reset`を使い、残しておく場合は先に`make db-backup`で書き出す。
+丸ごと削除すると保存済みのタスク・ボード・やり取りの履歴も失われる。これらだけ空に戻す場合は`make app-reset`を使う。`make db-backup`の書き出し先（`.local-poc/backups/`）も一緒に消えるため、残しておく場合は先に`make db-backup`で書き出し、そのファイルを`.local-poc`の外へ移してから削除する。
 
 表は、アプリの起動時と`make app-reset`の前に、未適用のマイグレーションで作成・変更する。以前の版で作った表は、そのまま引き継ぐ。DBを開けない場合やマイグレーションに失敗した場合は、`db_setup_failed`を記録して起動を中止する（[ADR-0010](adr/0010-shared-db-and-migrations.md)）。
 
@@ -37,11 +37,11 @@ DBサーバーは認証を求める。`sqld`は認証なしだと、ブラウザ
 | 本体のチェックアウト（`make app-dev`・`app-smoke`） | DBサーバー。起動していなければ起動し、終了時に止める。起動済みなら再利用する |
 | `.worktrees/`の下のworktree | そのチェックアウトの`.local-poc/app.sqlite`。作業ブランチで表を変えても、普段使いのデータに影響しない |
 
-worktreeから普段使いのデータを使う場合は、本体でDBサーバーを起動したうえで、環境変数`INUI_DB_URL=http://127.0.0.1:8767`を設定して`make app-dev`を実行する（作業ブランチのマイグレーションが普段使いのDBに適用される点に注意する）。この設定のまま`make app-reset`・`make db-restore`を実行すると、worktreeのファイルではなく、共有のDBサーバーの内容が置き換わる（下の「失敗・リセット・テスト」）。`INUI_DB_URL`には、loopbackの`http`でポートを明示したものだけを指定できる。
+worktreeから普段使いのデータを使う場合は、本体でDBサーバーを起動したうえで、環境変数`INUI_DB_URL=http://127.0.0.1:8767`を設定して`make app-dev`を実行する（作業ブランチのマイグレーションが普段使いのDBに適用される点に注意する）。この設定のまま`make app-reset`・`make db-restore`を実行すると、worktreeのファイルではなく、共有のDBサーバーの内容が置き換わる（下の「失敗・リセット・テスト」）。`INUI_DB_URL`には、loopbackの`http`でポートを明示したものだけを指定できる。推論サーバー（8765）とアプリ（`INUI_POC_PORT`、既定は8766）のポートは指定できない（別のプロセスに問い合わせてしまうため）。
 
 やり取りの履歴を足した版（[ADR-0015](adr/0015-chat-sidebar-and-history.md)）より前のチェックアウト（v0.1.0や、それより前に分けた作業ブランチ）から、履歴の入ったDBサーバーへ`make app-reset`・`make db-restore`・`make db-backup`を実行しない。以前の版はタスクとボードだけを扱い、成功しても、やり取りの履歴（入力した文）は空にせず、バックアップにも写さない。実行してしまった場合は、履歴を足した版で同じコマンドを実行し直す。
 
-アプリだけを起動する`make app-run`を本体で使う場合は、別のターミナルで`make db-serve`を実行してDBサーバーを起動しておく。
+アプリだけを起動する`make app-run`を本体で使う場合は、別のターミナルで`make db-serve`を実行してDBサーバーを起動しておく。`make db-serve`は、`make app-dev`と同じく`INUI_DB_URL`のポート（既定は8767）で待ち受ける。本体で`INUI_DB_URL`を空にした場合（`make app-dev INUI_DB_URL=`）は、DBサーバーを起動せず、本体の`.local-poc/app.sqlite`を使う。
 
 DBサーバーに切り替える前のデータ（本体の`.local-poc/app.sqlite`）は、自動では写さない（切り替えた時点で0件だったため。[ADR-0013](adr/0013-local-libsql-server.md)）。ファイルにデータがある場合は、DBサーバーの起動中に`make db-restore FILE=.local-poc/app.sqlite`を実行すると、ファイルの自分のタスクとボードでDBサーバーの内容を置き換えられる（履歴の表がない以前の版のファイルからは、やり取りの履歴を空にして戻す）。DBサーバーにもデータがあるときは、先に`make db-backup`で書き出しておく。
 

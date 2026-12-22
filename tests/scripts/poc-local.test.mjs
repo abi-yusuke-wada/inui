@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { appSecretEnv, runLocal, serviceEnv, checkService, checkDatabase, databaseArgs, dbOptions, localJevDir, warmUpLocalJev } from '../../scripts/poc-local.mjs';
+import { appSecretEnv, runLocal, serviceEnv, checkService, checkDatabase, databaseArgs, dbOptions, launchService, localJevDir, warmUpLocalJev } from '../../scripts/poc-local.mjs';
+import { listenAddress } from '../../scripts/db-serve.mjs';
 import { buildLocalRequest } from '../../packages/core/src/index.ts';
 import { databaseId, DEFAULT_DB_PATH } from '../../src/local-config.ts';
 const BUILD = 'a'.repeat(64);
@@ -44,7 +45,8 @@ function harness(overrides = {}) {
     save: async (value) => { saved.push(value); },
     sleep: async () => assert.fail('起動確認が即時成功するケースでは待機しない'),
     log: (line) => { logs.push(line); },
-    installSignals: false, port: 8766,
+    // テストを実行するシェルのINUI_DB_URL等に左右されないよう、DBサーバーの設定は既定で渡さない（必要なテストだけ上書きする）。
+    installSignals: false, port: 8766, db: {},
     ...overrides,
   };
   return { options, launched, stopped, saved, logs, report, order, probeCalls: () => probeCalls, warmCalls: () => warmCalls };
@@ -432,6 +434,56 @@ test('DBサーバーは、本体のチェックアウト（置き場所あり）
   assert.equal(Object.hasOwn(serviceEnv({ PATH: '/test-only/bin', INUI_DB_URL: 'http://127.0.0.1:8767', INUI_DB_KEY_DIR: keyDir }), 'INUI_DB_KEY_DIR'), false);
   assert.deepEqual(databaseArgs('http://127.0.0.1:8767', '/test-only/sqld', '/test-only/sqld-auth/public.pem'),
     ['--no-welcome', '--http-listen-addr', '127.0.0.1:8767', '-d', '/test-only/sqld', '--auth-jwt-key-file', '/test-only/sqld-auth/public.pem']);
+  // 明示した80（URLでは空に正規化される）も、そのポートで待ち受ける。
+  assert.equal(databaseArgs('http://127.0.0.1:80', '/test-only/sqld', '/test-only/sqld-auth/public.pem')[2], '127.0.0.1:80');
+});
+
+test('make db-serve は、アプリ等が接続するINUI_DB_URLのポートで待ち受け（既定は8767）、接続先が空や誤りなら起動しない', () => {
+  assert.equal(listenAddress({ INUI_DB_URL: 'http://127.0.0.1:8767' }), '127.0.0.1:8767');
+  assert.equal(listenAddress({ INUI_DB_URL: 'http://localhost:18767/' }), '127.0.0.1:18767');
+  assert.throws(() => listenAddress({ INUI_DB_URL: '' }), /^Error: INUI_DB_URLが空のため/);
+  assert.throws(() => listenAddress({}), /^Error: INUI_DB_URLが空のため/);
+  assert.throws(() => listenAddress({ INUI_DB_URL: 'http://example.com:8767' }), /INUI_DB_URLには/);
+  assert.throws(() => listenAddress({ INUI_DB_URL: 'http://127.0.0.1:8765' }), /推論サーバー（8765）/);
+});
+
+test('sqldを起動できないとき、実行ファイルがない場合だけ開発環境に入り直すよう案内し、権限のエラーは別に案内する', async (t) => {
+  const root = mkdtempSync(join(tmpdir(), 'inui-poc-sqld-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const database = { url: 'http://127.0.0.1:18767', dir: join(root, 'sqld'), keyDir: join(root, 'sqld-auth') };
+  const launchWithPath = async (path) => {
+    const original = process.env.PATH;
+    process.env.PATH = path;
+    try {
+      // 起動の引数と環境は、launchServiceを呼んだ時点で決まる（spawnのエラーはその後に届く）。
+      const child = launchService('db', 18766, database);
+      return await child.exited.then(() => assert.fail('起動に失敗しませんでした。'), (error) => error.message);
+    } finally {
+      process.env.PATH = original;
+    }
+  };
+  const empty = join(root, 'empty');
+  const denied = join(root, 'denied');
+  for (const directory of [empty, denied]) mkdirSync(directory);
+  assert.equal(await launchWithPath(empty), 'DBサーバー（sqld）を起動できません。開発環境（nix develop）に入り直してください。');
+  // 実行の権限がないsqld（ENOENT以外）は、開発環境に入り直しても直らない。
+  writeFileSync(join(denied, 'sqld'), '#!/bin/sh\n');
+  chmodSync(join(denied, 'sqld'), 0o600);
+  assert.match(await launchWithPath(denied), /^DBサーバー（sqld）を起動できません。sqldの実行の権限と/);
+});
+
+test('起動スクリプトは、INUI_DB_URLのポートが推論サーバーやアプリと重なるとき、その理由を案内して起動しない', async () => {
+  const original = process.env.INUI_DB_URL;
+  process.env.INUI_DB_URL = 'http://127.0.0.1:8765';
+  try {
+    const h = harness({ db: undefined });
+    assert.equal(await runLocal('smoke', h.options), 1);
+    assert.deepEqual(h.launched, []);
+    assert.match(h.logs.join('\n'), /INUI_DB_URLには、推論サーバー（8765）やアプリ/);
+  } finally {
+    if (original === undefined) delete process.env.INUI_DB_URL;
+    else process.env.INUI_DB_URL = original;
+  }
 });
 
 test('worktreeでは、DBサーバーの接続先がなければ確かめず、接続先だけがあれば起動せず、未起動なら案内して止まる', async () => {

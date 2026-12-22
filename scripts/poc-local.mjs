@@ -5,7 +5,7 @@ import { mkdir, rename, writeFile } from 'node:fs/promises';
 import { isAbsolute, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { databaseToken, ensureDatabaseKeys, PRIVATE_KEY_FILE } from '../src/db-auth.ts';
-import { APP_NAME, appPort, appOrigin, buildId, databaseId, dbUrl, DEFAULT_DB_PATH } from '../src/local-config.ts';
+import { APP_NAME, appPort, appOrigin, buildId, databaseId, dbPort, dbUrl, DEFAULT_DB_PATH } from '../src/local-config.ts';
 import { logLevel } from '../src/logger.ts';
 import { LOCAL_MODEL, buildLocalRequest, parseLocalResponse } from '../packages/core/src/index.ts';
 import { probeHttp } from './poc-probe.mjs';
@@ -169,7 +169,7 @@ export async function warmUpLocalJev({ fetchImpl = globalThis.fetch, signal } = 
 
 /** sqldの起動の引数。接続先のURLのポートで、loopbackだけで待ち受け、公開鍵で検証したトークンの要求だけを受け付ける。 */
 export function databaseArgs(url, dir, publicKey) {
-  return ['--no-welcome', '--http-listen-addr', `127.0.0.1:${new URL(url).port}`, '-d', dir, '--auth-jwt-key-file', publicKey];
+  return ['--no-welcome', '--http-listen-addr', `127.0.0.1:${dbPort(url)}`, '-d', dir, '--auth-jwt-key-file', publicKey];
 }
 
 /** PIDは自分が生成した子だけ保持し、そのプロセス群だけを終了する。 */
@@ -196,10 +196,12 @@ export function launchService(service, port, db = {}) {
   let onClose;
   const close = new Promise((resolve) => { onClose = resolve; });
   const exited = new Promise((_, reject) => {
-    child.once('error', () => {
+    child.once('error', (error) => {
       closed = true; onClose();
-      if (!stopping) reject(new LocalError(service === 'db' ? 'DBサーバー（sqld）を起動できません。開発環境（nix develop）に入り直してください。'
-        : `${LABELS[service]}を起動できません。依存の導入とモデルの準備を確認してください。`));
+      if (!stopping) reject(new LocalError(service !== 'db' ? `${LABELS[service]}を起動できません。依存の導入とモデルの準備を確認してください。`
+        // 開発環境に入り直せば直るのは、実行ファイルが見つからない場合だけ。権限のエラー等は、そのまま確かめてもらう。
+        : error?.code === 'ENOENT' ? 'DBサーバー（sqld）を起動できません。開発環境（nix develop）に入り直してください。'
+        : 'DBサーバー（sqld）を起動できません。sqldの実行の権限と、データの置き場所（.local-poc/sqld）の権限を確認してください。'));
     });
     child.once('close', () => {
       closed = true; onClose();
@@ -244,7 +246,11 @@ export async function runLocal(mode, {
   if (!['dev', 'smoke'].includes(mode)) { log('使い方: make app-dev または make app-smoke'); return 1; }
   let database;
   try { database = db ?? dbOptions(process.env); }
-  catch (error) { log(error instanceof LocalError ? error.message : 'INUI_DB_URLの形式を確認してください。'); return 1; }
+  catch (error) {
+    // 接続先の誤り（形式・ポートの競合）は、dbUrlの案内をそのまま出す（値は含まない）。
+    log(error instanceof LocalError || /^INUI_DB_URLには/.test(error?.message ?? '') ? error.message : 'INUI_DB_URLの形式を確認してください。');
+    return 1;
+  }
   // DBサーバーの接続先があれば、最初に確かめる。置き場所があるとき（本体のチェックアウト）だけ起動する。
   const services = database.url ? ['db', ...SERVICES] : SERVICES;
   // 起動確認に使うトークン。本体では鍵の組がなければ作る（sqldの起動にも使う）。
