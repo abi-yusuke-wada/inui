@@ -38,8 +38,9 @@ const MENU: Record<'documents' | 'work', { label: string; items: readonly MenuIt
   documents: { label: '文書', items: [['markdown_view', 'Markdown表示'], ['whiteboard', 'ホワイトボード'], ['unsupported_feature', '文書検索']] },
   work: { label: '仕事', items: [['task_board', 'タスク'], ['unsupported_feature', '会議室予約']] },
 };
-// 会話の履歴は、画面の中では直近のものだけを持ち、古いものから捨てる。以前のやり取りはDBから読み込む（ADR-0015）。
-const MAX_ENTRIES = 40;
+// 会話の履歴は、画面の中では直近のやり取りだけを持ち、古いものから捨てる。以前のやり取りはDBから読み込む（ADR-0015）。
+// やり取りは、入力と結果の組（よく使うもの・候補から開いた場合は結果だけ）で数え、DBから読み込む件数（40組）とそろえる。
+const MAX_EXCHANGES = 40;
 // この幅以下では、チャットを右側に並べず、右下のボタンから開くパネルにする（CSSのメディアクエリと同じ値）。
 const NARROW = '(max-width: 960px)';
 function isNarrow(): boolean {
@@ -68,6 +69,15 @@ type ChatEntry =
 // 共用体の型ごとにidを除く（Omitを共用体へ直接使うと、共通の項目しか残らない）。
 type WithoutId<Entry> = Entry extends unknown ? Omit<Entry, 'id'> : never;
 type NewEntry = WithoutId<ChatEntry>;
+
+/** 吹き出しを、やり取りの組で数えて直近のものだけ残す。組は結果（inuiの吹き出し）で数え、結果を待っている入力は数えない。 */
+function keepRecent(entries: ChatEntry[]): ChatEntry[] {
+  let replies = 0;
+  for (let index = entries.length - 1; index >= 0; index--) {
+    if (entries[index]?.from === 'inui' && ++replies > MAX_EXCHANGES) return entries.slice(index + 1);
+  }
+  return entries;
+}
 
 /** DBに残っていた1組を、会話の吹き出し（入力と結果）にする。 */
 function historyEntries({ text, result }: HistoryItem): NewEntry[] {
@@ -109,6 +119,14 @@ export function App() {
   const entryId = useRef(0);
   // 読み込んだ履歴の世代。記録に付けて送る（読み込めていなければ記録しない）。
   const historyEpoch = useRef<string | null>(null);
+  // 最初の履歴の読み込みが終わる（失敗を含む）まで、判定の送信とよく使うものの読み込みを待つ。読み込みより前に記録すると、
+  // 読み込んだ履歴に同じやり取りが重なり、判定を送った時点の世代も決まらないため（ADR-0015）。読み込みには
+  // fetchJsonの時間の上限（30秒）があるため、待ち続けることはない（時間切れなら、読み込めなかったときと同じく記録しない）。
+  const historyLoaded = useRef<Promise<void>>(Promise.resolve());
+  // 記録は呼んだ順に1つずつ送る（案内の記録より先に、その下の候補から開いた記録が保存されないようにする）。
+  const recordQueue = useRef<Promise<void>>(Promise.resolve());
+  // 画面を開いた記録を保存できた回数。保存できたら、よく使うものの回数を読み直す。
+  const [savedScreens, setSavedScreens] = useState(0);
   const routeRequest = useLatestRequest();
   // 開いている画面に未保存の変更があるか（ホワイトボード）。画面を消す前に確認する。
   const unsaved = useRef(false);
@@ -138,50 +156,59 @@ export function App() {
   useEffect(() => {
     if (legacy) return;
     const controller = new AbortController();
-    void (async () => {
+    historyLoaded.current = (async () => {
       try {
         const history = parseHistory(await fetchJson('/api/history', { signal: controller.signal }));
         historyEpoch.current = history.epoch;
         const restored = history.items.flatMap(historyEntries).map((entry) => ({ ...entry, id: ++entryId.current }) as ChatEntry);
-        setEntries((current) => [...restored, ...current].slice(-MAX_ENTRIES));
+        setEntries((current) => keepRecent([...restored, ...current]));
       } catch { /* 履歴がなくても使える。 */ }
     })();
     return () => controller.abort();
   }, [legacy]);
 
-  // トップに戻るたびに、よく使う画面の順を読み直す。
+  // トップに戻るたびと、画面を開いた記録を保存できたたびに、よく使う画面の順を読み直す（最初の履歴の読み込みの後に読む）。
+  // biome-ignore lint/correctness/useExhaustiveDependencies: 記録を保存できたたびに読み直すため、保存できた回数を依存に含める。
   useEffect(() => {
     if (!atTop) return;
     const controller = new AbortController();
     void (async () => {
       try {
+        await historyLoaded.current;
         setUsage(parseFrequent(await fetchJson('/api/history/frequent', { signal: controller.signal })));
       } catch {
         if (!controller.signal.aborted) setUsage((current) => current ?? SCREENS.map((screen) => ({ screen, count: null })));
       }
     })();
     return () => controller.abort();
-  }, [atTop]);
+  }, [atTop, savedScreens]);
 
-  // チャットを開いたときと、やり取りが増えたときは、新しいものが見えるよう履歴を最後までスクロールする。
-  const logSize = entries.length + (routing ? 1 : 0);
+  // チャットを開いたときと、やり取りが増えた・入れ替わったときは、新しいものが見えるよう履歴を最後までスクロールする
+  // （吹き出しが上限に達した後は数が変わらないため、末尾の吹き出しも見る）。
+  const logState = entries.length === 0 && !routing ? null : `${entries.length}:${entries.at(-1)?.id}:${routing}`;
   useEffect(() => {
-    if (log.current && sidebarOpen && logSize > 0) log.current.scrollTop = log.current.scrollHeight;
-  }, [logSize, sidebarOpen]);
+    if (log.current && sidebarOpen && logState !== null) log.current.scrollTop = log.current.scrollHeight;
+  }, [logState, sidebarOpen]);
 
   /**
-   * やり取りをDBの履歴に、読み込んだときの世代を付けて残す（ADR-0015）。残せなくても画面は使えるため、失敗は案内しない。
-   * 開いた後に履歴が空に戻された場合（409）も案内せず、読み込み直すまで記録しない。
+   * やり取りをDBの履歴に、渡した世代（判定を送った時点・画面を開いた時点のもの）を付けて残す（ADR-0015）。世代がなければ
+   * （履歴を読み込めていなければ）記録しない。呼んだ順に1つずつ送り、失敗しても次へ進む。残せなくても画面は使えるため、
+   * 失敗は案内しない。その後に履歴が空に戻された場合（409）も案内せず、読み込み直すまで記録しない。
    */
-  function record(body: { source: 'intent'; text: string; kind: 'screen' | 'notice'; target: string }
+  function record(epoch: string | null, body: { source: 'intent'; text: string; kind: 'screen' | 'notice'; target: string }
     | { source: 'shortcut' | 'suggestion'; target: Screen }) {
-    const epoch = historyEpoch.current;
     if (epoch === null) return;
-    void fetchJson('/api/history', { method: 'POST', body: { ...body, epoch } }).catch(() => { /* 履歴がなくても使える。 */ });
+    recordQueue.current = recordQueue.current.then(async () => {
+      try {
+        await fetchJson('/api/history', { method: 'POST', body: { ...body, epoch } });
+        // 案内は回数に入らないため、画面を開いた記録だけで読み直す。
+        if (body.source !== 'intent' || body.kind === 'screen') setSavedScreens((count) => count + 1);
+      } catch { /* 履歴がなくても使える。 */ }
+    });
   }
 
   function addEntry(entry: NewEntry) {
-    setEntries((current) => [...current, { ...entry, id: ++entryId.current } as ChatEntry].slice(-MAX_ENTRIES));
+    setEntries((current) => keepRecent([...current, { ...entry, id: ++entryId.current } as ChatEntry]));
   }
 
   function showScreen(screen: Screen) {
@@ -205,12 +232,16 @@ export function App() {
     // 前に表示した画面は、新しい入力の結果と取り違えないよう、送信した時点で消す。
     setView({ kind: 'empty' });
     try {
+      // 最初の履歴の読み込みを待ってから送り、送った時点の世代で記録する（送った後に空に戻されたら、記録は残らない）。
+      await historyLoaded.current;
+      if (!request.isCurrent()) return;
+      const epoch = historyEpoch.current;
       const decision = parseDecision(await fetchJson('/api/intent', {
         method: 'POST', body: { text: submitted }, signal: request.signal,
       }));
       if (!request.isCurrent()) return;
       // 判定のAPIは保存しないため、結果を表示する画面が記録する（画面を通さない検証の判定を数えないため）。
-      record({ source: 'intent', text: submitted, kind: decision.kind, target: decision.intent });
+      record(epoch, { source: 'intent', text: submitted, kind: decision.kind, target: decision.intent });
       if (decision.kind === 'screen') {
         addEntry({ from: 'inui', kind: 'screen', screen: decision.ui, source: 'intent' });
         showScreen(decision.ui);
@@ -232,7 +263,7 @@ export function App() {
     addEntry({ from: 'inui', kind: 'screen', screen, source });
     showScreen(screen);
     if (isNarrow()) setSidebarOpen(false);
-    record({ source, target: screen });
+    record(historyEpoch.current, { source, target: screen });
   }
 
   function openSidebar() {

@@ -6,7 +6,7 @@ import { TaskStore } from '@inui/feature-tasks/server';
 import { BoardStore } from '@inui/feature-whiteboard/server';
 import { createApp } from '../src/api.ts';
 import { copyData, openAppDatabase } from '../src/db.ts';
-import { HistoryStore, historyMigrations, MAX_HISTORY } from '../src/history.ts';
+import { HistoryStore, historyMigrations, MAX_HISTORY, RENEW_HISTORY_EPOCH } from '../src/history.ts';
 import type { HistoryStore as HistoryStoreType } from '../src/history.ts';
 import { createLogger } from '../src/logger.ts';
 
@@ -25,8 +25,9 @@ function clock(start: string) {
   return { now: () => current, set: (value: string) => { current = new Date(value); } };
 }
 
-test('やり取りを古い順に返し、上限を超えたら古いものから消す', async (t) => {
-  const store = new HistoryStore(await memoryDatabase(t));
+test('やり取りを古い順に返し、上限を超えたら、よく使う画面を数える期間（30日）より前の古いものから消す', async (t) => {
+  const time = clock('2026-11-01T00:00:00.000Z');
+  const store = new HistoryStore(await memoryDatabase(t), { now: time.now });
   await store.add({ source: 'intent', text: '開いて', kind: 'notice', target: 'clarify' });
   await store.add({ source: 'intent', text: '自分のタスクを確認したい', kind: 'screen', target: 'task_board' });
   await store.add({ source: 'shortcut', kind: 'screen', target: 'whiteboard' });
@@ -39,10 +40,26 @@ test('やり取りを古い順に返し、上限を超えたら古いものか�
   for (let index = 0; index < MAX_HISTORY; index++) {
     await store.add({ source: 'intent', text: `入力${index}`, kind: 'screen', target: 'markdown_view' });
   }
+  // 30日の中の行は、上限を超えても消さない。
+  assert.equal((await store.recent(MAX_HISTORY + 10)).length, MAX_HISTORY + 3);
+  // 30日より後に追加すると、上限を超えた古いものを消す。
+  time.set('2026-12-16T00:00:00.000Z');
+  await store.add({ source: 'shortcut', kind: 'screen', target: 'task_board' });
   const kept = await store.recent(MAX_HISTORY + 10);
   assert.equal(kept.length, MAX_HISTORY);
-  assert.equal(kept[0]?.text, '入力0');
-  assert.equal(kept.at(-1)?.text, `入力${MAX_HISTORY - 1}`);
+  assert.equal(kept[0]?.text, '入力1');
+  assert.equal(kept.at(-1)?.target, 'task_board');
+  // 30日に500回より多く開いても、回数は実際の回数のまま（上限の整理で30日の中の行を消さないため）。
+  time.set('2026-12-20T00:00:00.000Z');
+  for (let index = 0; index < MAX_HISTORY + 100; index++) await store.add({ source: 'shortcut', kind: 'screen', target: 'whiteboard' });
+  assert.equal((await store.recent(MAX_HISTORY * 2)).length, MAX_HISTORY + 101);
+  assert.deepEqual(await store.frequent(SCREENS), [
+    { screen: 'whiteboard', count: MAX_HISTORY + 100 }, { screen: 'task_board', count: 1 }, { screen: 'markdown_view', count: 0 },
+  ]);
+  // 30日を過ぎた行は、次に追加したときに上限まで消す。
+  time.set('2027-01-25T00:00:00.000Z');
+  await store.add({ source: 'shortcut', kind: 'screen', target: 'markdown_view' });
+  assert.equal((await store.recent(MAX_HISTORY * 2)).length, MAX_HISTORY);
   const before = await store.epoch();
   assert.match(before, /^[0-9a-f]{32}$/);
   await store.reset();
@@ -183,6 +200,9 @@ test('記録は、許可した画面・案内と、空でなく長すぎない�
     { source: 'suggestion', text: 'ボード', kind: 'screen', target: 'whiteboard' },
     { source: 'intent', text: '   ', kind: 'screen', target: 'task_board' },
     { source: 'intent', text: 'あ'.repeat(2001), kind: 'screen', target: 'task_board' },
+    // NUL文字（U+0000）を含む文は、保存の制約（SQLiteのlengthはNULの手前までを数える）に反するため、入力の検査で断る。
+    { source: 'intent', text: '\u0000タスク', kind: 'screen', target: 'task_board' },
+    { source: 'intent', text: 'タスク\u0000を見たい', kind: 'screen', target: 'task_board' },
     { source: 'intent', text: 'タスク', kind: 'notice', target: 'task_board' },
     { source: 'intent', text: 'タスク', kind: 'screen', target: 'clarify' },
     { source: 'intent', text: 'タスク', target: 'task_board' },
@@ -245,15 +265,62 @@ test('空に戻した・戻した後は、その前に読み込んだ画面か�
   assert.deepEqual(await historyStore.recent(), []);
 });
 
-test('世代を確かめた後に空にされても、追加の文が世代を確かめ、前の世代の記録を残さない', async (t) => {
+test('世代を確かめた後に空にされても、追加の文が世代を確かめ、前の世代の記録を残さず、記録しなかったと返す', async (t) => {
   const db = await memoryDatabase(t);
   const store = new HistoryStore(db);
   const before = await store.epoch();
-  // 確かめた時点では同じ世代だった（確かめてから追加するまでの間に、運用コマンドが空にした）場合を再現する。
-  const stale = Object.assign(Object.create(store) as HistoryStore, { epoch: async () => before });
+  // 最初に確かめた時点では同じ世代だった（確かめてから追加するまでの間に、運用コマンドが空にした）場合を再現する。
+  let checks = 0;
+  const stale = Object.assign(Object.create(store) as HistoryStore, { epoch: async () => ++checks === 1 ? before : store.epoch() });
   await store.reset();
-  assert.equal(await stale.add({ source: 'intent', text: '自分のタスクを確認したい', kind: 'screen', target: 'task_board' }, before), true);
+  assert.equal(await stale.add({ source: 'intent', text: '自分のタスクを確認したい', kind: 'screen', target: 'task_board' }, before), false);
+  assert.equal(checks, 2);
   assert.deepEqual(await store.recent(), []);
   assert.equal(await store.add({ source: 'shortcut', kind: 'screen', target: 'task_board' }, await store.epoch()), true);
   assert.equal((await store.recent()).length, 1);
+});
+
+test('前の世代の記録は追加しないため、上限の整理もしない（500件を超える履歴を戻した直後に届いても、戻した行を消さない）', async (t) => {
+  const db = await memoryDatabase(t);
+  const time = clock('2026-10-01T00:00:00.000Z');
+  const store = new HistoryStore(db, { now: time.now });
+  for (let index = 0; index < MAX_HISTORY + 10; index++) await store.add({ source: 'shortcut', kind: 'screen', target: 'task_board' });
+  const before = await store.epoch();
+  // 500件を超える履歴を持つファイルから戻した（行を写して世代を改めた）直後に、戻す前に開いた画面の記録が届く。
+  await db.run(RENEW_HISTORY_EPOCH.sql);
+  time.set('2026-12-16T00:00:00.000Z');
+  assert.equal(await store.add({ source: 'shortcut', kind: 'screen', target: 'whiteboard' }, before), false);
+  assert.equal((await store.recent(MAX_HISTORY * 2)).length, MAX_HISTORY + 10);
+  // 今の世代の記録なら、追加して上限まで整理する。
+  assert.equal(await store.add({ source: 'shortcut', kind: 'screen', target: 'whiteboard' }, await store.epoch()), true);
+  assert.equal((await store.recent(MAX_HISTORY * 2)).length, MAX_HISTORY);
+});
+
+test('履歴と世代は同じ時点のものを返し、読む間に空に戻されたら読み直す（消す前の履歴と新しい世代を組にしない）', async (t) => {
+  const store = new HistoryStore(await memoryDatabase(t));
+  await store.add({ source: 'intent', text: '秘密のプロジェクトのタスク', kind: 'screen', target: 'task_board' });
+  const before = await store.epoch();
+  let reads = 0;
+  // 1回目に履歴を読んだ直後（世代を読み直す前）に、運用コマンドが履歴を空にした場合を再現する。
+  const racing = Object.assign(Object.create(store) as HistoryStore, {
+    recent: async () => {
+      const entries = await store.recent();
+      if (++reads === 1) await store.reset();
+      return entries;
+    },
+  });
+  const { get } = await harness(t, { historyStore: racing });
+  const body = await (await get('/api/history')).json() as { entries: unknown[]; epoch: string };
+  assert.equal(reads, 2);
+  assert.deepEqual(body.entries, []);
+  assert.notEqual(body.epoch, before);
+  assert.equal(body.epoch, await store.epoch());
+  // 読むたびに空に戻され続けるときは、読み直しをやめて、読み込み直すよう返す。
+  const restless = Object.assign(Object.create(store) as HistoryStore, {
+    recent: async () => { await store.reset(); return []; },
+  });
+  const { get: getRestless } = await harness(t, { historyStore: restless });
+  const response = await getRestless('/api/history');
+  assert.equal(response.status, 409);
+  assert.equal(response.headers.get('X-Error-Code'), 'history_reset');
 });

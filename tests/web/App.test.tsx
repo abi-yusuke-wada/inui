@@ -97,24 +97,36 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
       entries?: unknown[];
       /** 履歴の世代。nullなら、履歴を読み込めない（サーバーが失敗を返す）。 */
       epoch?: string | null;
-      screens?: { screen: string; count: number }[];
+      /** よく使う画面の順。関数なら、読み込むたびに呼ぶ。 */
+      screens?: { screen: string; count: number }[] | (() => { screen: string; count: number }[]);
       /** 画面が記録したやり取り（送った本文）。 */
       recorded?: unknown[];
+      /** 履歴の読み込みの応答を、このPromiseが解決するまで返さない。 */
+      loading?: Promise<void>;
+      /** 記録ごとに呼び、返したPromiseが解決するまで記録の応答を返さない。 */
+      saving?: (body: unknown) => Promise<void> | undefined;
+      /** よく使う画面を読み込んだ回数。 */
+      frequentReads?: number;
     }
     const withApp = async (pathname: string, fetchImpl: typeof fetch, work: () => Promise<void>, history: HistoryFixture = {}) => {
       dom.window.history.replaceState(null, '', pathname);
       const withHistory: typeof fetch = async (input, options) => {
         const url = new URL(String(input), 'http://localhost');
         if (url.pathname === '/api/history' && options?.method === 'POST') {
-          history.recorded?.push(JSON.parse(String(options.body)));
+          const body: unknown = JSON.parse(String(options.body));
+          history.recorded?.push(body);
+          await history.saving?.(body);
           return response({ recorded: true }, 201);
         }
         if (url.pathname === '/api/history') {
+          await history.loading;
           if (history.epoch === null) return response({ error: { code: 'internal_error' } }, 500);
           return response({ entries: history.entries ?? [], epoch: history.epoch ?? HISTORY_EPOCH });
         }
         if (url.pathname === '/api/history/frequent') {
-          return response({ screens: history.screens ?? ['markdown_view', 'task_board', 'whiteboard'].map((screen) => ({ screen, count: 0 })) });
+          history.frequentReads = (history.frequentReads ?? 0) + 1;
+          const screens = typeof history.screens === 'function' ? history.screens() : history.screens;
+          return response({ screens: screens ?? ['markdown_view', 'task_board', 'whiteboard'].map((screen) => ({ screen, count: 0 })) });
         }
         return fetchImpl(input, options);
       };
@@ -702,6 +714,137 @@ test('PoCの利用経路をJSDOMで操作する（実ブラウザではない）
           { source: 'intent', text: 'board', kind: 'notice', target: 'clarify' },
           { source: 'suggestion', target: 'task_board' },
         ].map((body) => ({ ...body, epoch: HISTORY_EPOCH })));
+      }, history);
+    });
+
+    await suite.test('チャットの履歴は、やり取りの組（入力と結果）で40組まで出し、上限に達した後も新しい結果へスクロールする', async () => {
+      // 40組（よく使うものから開いた1組と、入力と案内の39組。吹き出し79個）を読み込む。以前は吹き出しの数で40に切り詰めていた。
+      const history: HistoryFixture = {
+        entries: [
+          { id: 1, createdAt: '2026-12-16T00:00:00.000Z', text: null, kind: 'screen', target: 'whiteboard', source: 'shortcut' },
+          ...Array.from({ length: 39 }, (_, index) => ({
+            id: index + 2, createdAt: '2026-12-16T00:00:00.000Z', text: `入力${index}`, kind: 'notice', target: 'clarify', source: 'intent',
+            message: '目的を特定できませんでした。',
+          })),
+        ],
+        recorded: [],
+      };
+      const fetchImpl: typeof fetch = async (input) => {
+        const url = new URL(String(input), 'http://localhost');
+        if (url.pathname === '/api/tasks/local') return response({ tasks: [] });
+        throw new Error('想定外のAPI: ' + url.pathname);
+      };
+      const entries = () => [...document.querySelectorAll('.chat-entry')].map(visibleText);
+      await withApp('/', fetchImpl, async () => {
+        await waitFor(() => entries().length === 79, '40組を読み込みませんでした。');
+        assert.equal(entries()[0], '「ホワイトボード」を開きました（よく使うものから）。');
+        await waitFor(() => document.querySelectorAll('.shortcut').length === 3, 'よく使うものを表示しませんでした。');
+        // 上限に達した後は吹き出しの数が変わらないため、末尾の吹き出しが変わったらスクロールする（JSDOMは配置を計算しないため、代入を見る）。
+        const log = document.querySelector('.chat-log');
+        assert.ok(log);
+        const scrolled: number[] = [];
+        Object.defineProperty(log, 'scrollHeight', { configurable: true, get: () => 1234 });
+        Object.defineProperty(log, 'scrollTop', { configurable: true, get: () => 0, set: (value: number) => { scrolled.push(value); } });
+        const task = [...document.querySelectorAll<HTMLButtonElement>('.shortcut')].find((node) => node.textContent?.includes('タスク'));
+        assert.ok(task);
+        await react.act(async () => task.click());
+        await waitFor(() => heading('自分のタスク'), 'よく使うものからタスク画面を開きませんでした。');
+        // 最も古い組（よく使うものから開いた結果の1つ）を捨て、新しい結果（1つ）を加える。吹き出しの数は変わらない。
+        assert.equal(entries().length, 79);
+        assert.equal(entries()[0], 'あなた：入力0');
+        assert.equal(entries().at(-1), '「タスク」を開きました（よく使うものから）。');
+        assert.deepEqual(scrolled.slice(-1), [1234]);
+      }, history);
+    });
+
+    await suite.test('最初の履歴の読み込みが終わるまで判定を送らず、送った時点の世代で記録し、同じやり取りを重ねて出さない', async () => {
+      let releaseHistory: (() => void) | undefined;
+      let intents = 0;
+      const history: HistoryFixture = {
+        entries: [{ id: 1, createdAt: '2026-12-16T00:00:00.000Z', text: null, kind: 'screen', target: 'whiteboard', source: 'shortcut' }],
+        recorded: [],
+        loading: new Promise<void>((resolve) => { releaseHistory = resolve; }),
+      };
+      const fetchImpl: typeof fetch = async (input) => {
+        const url = new URL(String(input), 'http://localhost');
+        if (url.pathname === '/api/tasks/local') return response({ tasks: [] });
+        if (url.pathname !== '/api/intent') throw new Error('想定外のAPI: ' + url.pathname);
+        intents++;
+        return response({ kind: 'screen', intent: 'task_board', ui: 'task_board' });
+      };
+      const entries = () => [...document.querySelectorAll('.chat-entry')].map(visibleText);
+      await withApp('/', fetchImpl, async () => {
+        await change('したいこと', '自分のタスクを確認したい');
+        await click('画面を開く');
+        // 読み込みの途中では判定を送らず、記録もしない（読み込んだ履歴に、この画面の記録が重なるのを防ぐ）。
+        await react.act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+        assert.equal(intents, 0);
+        assert.deepEqual(history.recorded, []);
+        assert.ok(document.querySelector('.workspace-empty'));
+        await react.act(async () => releaseHistory?.());
+        await waitFor(() => heading('自分のタスク'), '読み込みの後に判定を送りませんでした。');
+        assert.equal(intents, 1);
+        await waitFor(() => (history.recorded?.length ?? 0) === 1, '判定の結果を記録しませんでした。');
+        assert.deepEqual(history.recorded, [{ source: 'intent', text: '自分のタスクを確認したい', kind: 'screen', target: 'task_board', epoch: HISTORY_EPOCH }]);
+        assert.deepEqual(entries(), ['「ホワイトボード」を開きました（よく使うものから）。', 'あなた：自分のタスクを確認したい', '「タスク」を開きました。']);
+      }, history);
+    });
+
+    await suite.test('記録は呼んだ順に1つずつ送り（案内の記録の後に候補の記録）、画面を開いた記録を保存できたら、よく使うものの回数を読み直す', async () => {
+      const waiting: (() => void)[] = [];
+      let taskCount = 0;
+      const history: HistoryFixture = {
+        recorded: [],
+        screens: () => [{ screen: 'task_board', count: taskCount }, { screen: 'markdown_view', count: 0 }, { screen: 'whiteboard', count: 0 }],
+        // 記録の保存を、テストが進めるまで待たせる。
+        saving: () => new Promise<void>((resolve) => { waiting.push(resolve); }),
+      };
+      const fetchImpl: typeof fetch = async (input) => {
+        const url = new URL(String(input), 'http://localhost');
+        if (url.pathname === '/api/tasks/local') return response({ tasks: [] });
+        if (url.pathname !== '/api/intent') throw new Error('想定外のAPI: ' + url.pathname);
+        return response({ kind: 'notice', intent: 'clarify', message: '目的を特定できませんでした。' });
+      };
+      const shortcutTexts = () => [...document.querySelectorAll('.shortcut')].map(visibleText);
+      const release = async () => {
+        await waitFor(() => waiting.length > 0, '記録を送りませんでした。');
+        await react.act(async () => waiting.shift()?.());
+      };
+      await withApp('/', fetchImpl, async () => {
+        await waitFor(() => shortcutTexts().length === 3, 'よく使うものを表示しませんでした。');
+        assert.equal(shortcutTexts()[0], 'タスクまだ使っていません');
+        await change('したいこと', 'board');
+        await click('画面を開く');
+        await waitFor(() => heading('もう少し詳しく教えてください'), '曖昧な入力の案内を表示しませんでした。');
+        await waitFor(() => waiting.length === 1, '案内を記録しませんでした。');
+        // 案内の記録が保存される前に候補を押しても、候補の記録は案内の記録の後に送る。
+        const task = [...document.querySelectorAll<HTMLButtonElement>('.chat-suggestions button')].find((node) => visibleText(node) === 'タスク');
+        assert.ok(task);
+        await react.act(async () => task.click());
+        await waitFor(() => heading('自分のタスク'), '候補からタスク画面を開きませんでした。');
+        await react.act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+        assert.equal(history.recorded?.length, 1);
+        await release();
+        await waitFor(() => history.recorded?.length === 2, '候補の記録を送りませんでした。');
+        assert.deepEqual(history.recorded, [
+          { source: 'intent', text: 'board', kind: 'notice', target: 'clarify' },
+          { source: 'suggestion', target: 'task_board' },
+        ].map((body) => ({ ...body, epoch: HISTORY_EPOCH })));
+        // 候補の記録の保存を待つ間に、案内だけが返ってトップへ戻ると、保存前の回数を読む。
+        await change('したいこと', '開いて');
+        await click('画面を開く');
+        await waitFor(() => heading('よく使うもの'), 'トップに戻りませんでした。');
+        await waitFor(() => shortcutTexts()[0] === 'タスクまだ使っていません', '保存前の回数を表示しませんでした。');
+        const readsBefore = history.frequentReads ?? 0;
+        // 保存できたら、トップのよく使うものの回数を読み直す。
+        taskCount = 1;
+        await release();
+        await waitFor(() => shortcutTexts()[0] === 'タスク直近30日で1回', '保存した後に回数を読み直しませんでした。');
+        assert.equal(history.frequentReads, readsBefore + 1);
+        // 案内の記録は回数に入らないため、保存しても読み直さない。
+        await release();
+        await react.act(async () => { await new Promise((resolve) => setTimeout(resolve, 20)); });
+        assert.equal(history.frequentReads, readsBefore + 1);
       }, history);
     });
 
